@@ -1,10 +1,8 @@
-/* Empty / error states */
 .admin-state {
-  padding: var(--space-6) 0;
+  padding: var(--space-4) 0;
   color: var(--text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
 }
-
 .admin-error {
   margin-bottom: var(--space-4);
   padding: 10px 14px;
@@ -231,6 +229,7 @@
 .admin {
   --admin-brown: #3b1f12;
   --admin-red: #e1473b;
+  --dashboard-qty: #e1473b;
   --admin-nav-bg: rgba(255, 255, 255, 0.6);
   --admin-nav-line: rgba(194, 65, 12, 0.35);
   --text-muted: #57534E;
@@ -242,6 +241,7 @@
 }
 [data-theme="dark"] .admin {
   --admin-red: #ff8a7d;
+  --dashboard-qty: #FDBA74;
   --admin-nav-bg: rgba(255, 255, 255, 0.06);
   --admin-nav-line: rgba(255, 255, 255, 0.28);
   --text-muted: #C4BEB8;
@@ -307,7 +307,7 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border: 1px solid  rgba(194, 65, 12, 0.35);;
+  border: 1px solid rgba(194, 65, 12, 0.35);
   border-radius: 999px;
   background: var(--bg);
 }
@@ -432,7 +432,7 @@
   box-shadow: 0 2px 6px #F4B8AC;
 }
 .admin-filter__count {
- min-width: 20px;
+  min-width: 20px;
   height: 20px;
   padding: 0 4px;
   display: grid;
@@ -443,8 +443,9 @@
   font-weight: 800;
 }
 
-.admin-filter .chip.chip--active  .admin-filter__count {
-  background: var(--orange-dark); color: var(--surface);
+.admin-filter .chip.chip--active .admin-filter__count {
+  background: var(--orange-dark);
+  color: var(--surface);
 }
 .admin-search {
   display: flex;
@@ -542,7 +543,7 @@
   color: var(--hover);
 }
 .admin .btn--ghost.admin-btn-sm.admin-danger:hover {
-  border-color:var(--hover);
+  border-color: var(--hover);
 }
 
 .admin .admin-orders__filters {
@@ -690,7 +691,6 @@
 }
 
 .admin .admin-filter-select,
-/* Modal fields */
 .admin-modal__select {
   appearance: none;
   -webkit-appearance: none;
@@ -723,14 +723,19 @@
 }
 
 .admin .admin-empty {
-  padding: 56px 24px;
+  padding: 36px 18px;
   border: 1.5px dashed var(--border);
   border-radius: 24px;
   text-align: center;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 
+.admin .admin-empty svg {
+  width: 18px;
+  height: 18px;
+  margin-bottom: 4px;
+}
 .admin .admin-review:hover {
   border-color: var(--border-strong);
   box-shadow: 0 8px 20px rgba(194, 65, 12, 0.12);
@@ -738,7 +743,6 @@
 }
 
 .admin .admin-btn-sm,
-/* Buttons + chips */
 .admin-modal__btn,
 .admin .admin-filter .chip,
 .admin .admin-filter-select {
@@ -880,7 +884,6 @@
 }
 
 .admin .admin-vstore,
-/* Owner cell */
 .admin .admin-vowner {
   display: flex;
   flex-direction: column;
@@ -1073,7 +1076,7 @@
 /* Edit store form */
 .admin-modal--form {
   width: min(640px, 100%);
-   background: #fff;
+  background: #fff;
 }
 .admin-modal__grid {
   display: grid;
@@ -1110,7 +1113,6 @@
 
 /* Form: mobile */
 @media (max-width: 760px) {
-
   .admin-modal__grid {
     grid-template-columns: 1fr;
   }
@@ -1213,7 +1215,6 @@
 
 /* Mobile layout */
 @media (max-width: 760px) {
-
   .admin .admin-top {
     grid-template-columns: minmax(0, 1fr) auto;
     row-gap: 10px;
@@ -1301,13 +1302,13 @@
 
 /* Stat cards */
 .admin .admin-stats {
-  --stat-bg:   rgba(225, 71, 59, 0.08);
-  --stat-bg-featured:   rgba(225, 71, 59, 0.28);
+  --stat-bg: rgba(225, 71, 59, 0.08);
+  --stat-bg-featured: rgba(225, 71, 59, 0.28);
   --stat-color: var(--orange-dark);
   --stat-label-size: var(--fs-xs);
   --stat-value-size: 2.25rem;
   --stat-sub-size: var(--fs-sm);
-   display: grid;
+  display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   margin-bottom: 28px;
@@ -1338,7 +1339,7 @@
   line-height: 1.1;
 }
 .admin .admin-stat__sub {
-   margin-top: 10px;
+  margin-top: 10px;
   font-size: 0.68rem;
   color: var(--dashboard-red);
   opacity: 0.85;
@@ -1352,7 +1353,6 @@
 .admin .admin-nav__item:hover svg { transform: translateY(-2px) scale(1.12); }
 .admin .admin-nav__item.is-active:hover svg { transform: scale(1.08); }
 .admin .admin-nav__item.is-active { animation: admin-settle 0.3s ease-out; }
-/* Animations + hover */
 @keyframes admin-settle {
   0%   { transform: scale(0.94); }
   100% { transform: scale(1); }
@@ -1439,13 +1439,7 @@
   .admin .admin-avatar:hover, .admin .admin-avatar:active { transform: none; }
 }
 
-/* ═════════════════════════════════════════════════════════════════════════
-   [ADD] Analytics tab (store ranking + store page)
-   Everything is prefixed `an-` and scoped under `.admin`. Nothing above was changed,
-   except that the old Orders-only rules (.admin-table--orders, .admin-orders__*) are no
-   longer used by the JSX (left in place, harmless).
-   ═════════════════════════════════════════════════════════════════════════ */
-
+/* Analytics tab (store ranking + store page) */
 .admin .an {
   --an-tint: rgba(225, 71, 59, 0.08);
   --an-line: rgba(225, 71, 59, 0.28);
@@ -1474,7 +1468,7 @@
 }
 .admin .an-filters {
   display: flex;
-  flex-wrap: wrap; /* wraps instead of scrolling so open menus are never clipped */
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -1487,9 +1481,9 @@
   gap: 8px;
   min-height: 42px;
   padding: 0 14px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid #f6bcb9;
   border-radius: 999px;
-  background: var(--bg-elevated, #fff);
+  background: var(--orange-soft);
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-sm);
@@ -1545,10 +1539,10 @@
   gap: 6px;
   min-height: 42px;
   padding: 0 18px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid #f6bcb9;
   border-radius: 999px;
-  background: var(--bg-elevated, #fff);
-  color: var(--ink);
+  background: var(--bad-fg);
+  color: var(--surface);
   font: inherit;
   font-size: var(--fs-sm);
   font-weight: 700;
@@ -1557,7 +1551,6 @@
 .admin .an-export:hover { border-color: var(--orange); }
 .admin .an-export:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
 
-/* Stat cards: reuse .admin-stats / .admin-stat; only the delta line + mobile grid are new */
 .admin .an-delta { display: inline-flex; align-items: center; gap: 4px; }
 .admin .an-kpis { margin-bottom: 20px; }
 
@@ -1617,6 +1610,7 @@
   display: inline-grid;
   place-items: center;
   flex: none;
+  overflow: hidden;
   width: 38px;
   height: 38px;
   border-radius: 12px;
@@ -1624,6 +1618,15 @@
   color: var(--admin-red);
   font-size: var(--fs-xs);
   font-weight: 800;
+}
+
+.admin .an-avatar img,
+.admin .an-hero__logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  display: block;
 }
 
 /* Horizontal bar (sales / share / rating distribution) */
@@ -1667,7 +1670,7 @@
   background: transparent;
   color: var(--primary);
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 700;
   cursor: pointer;
 }
@@ -1699,11 +1702,11 @@
   padding: 2px 10px;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  background: var(--bg-elevated);
+  background: var(--dashboard-red);
   font-size: var(--fs-in);
   font-weight: 700;
 }
-.admin .an-badge--open { border-color: transparent; background: #fde68a; color: #7a4b00; }
+.admin .an-badge--open { border-color: transparent; background: var(--yellow); color: var(--text); }
 .admin .an-hero__rating { display: flex; align-items: center; gap: 4px; margin: 8px 0 0; color: var(--text-muted); font-size: var(--fs-sm); }
 .admin .an-hero__tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .admin .an-facts {
@@ -1717,30 +1720,69 @@
 .admin .an-facts dt { color: var(--text-muted); font-size: var(--fs-in); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
 .admin .an-facts dd { margin: 2px 0 0; font-size: var(--fs-sm); font-weight: 700; }
 
-.admin .an-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; align-items: start; }
+.admin .an-card__head h3 { margin: 0; font-size: 0.85rem; font-weight: 800; }
+.admin .an-card__head .an-muted { font-size: 0.85rem; }
+
+.admin .an-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; align-items: stretch; }
+.admin .an-grid > .an-card { display: flex; flex-direction: column; }
+.admin .an-grid > .an-card > :last-child { flex: 1; }
 .admin .an-side { display: flex; flex-direction: column; gap: 16px; }
+.admin .an-side .an-card { margin-bottom: 0; }
 
 /* Top products */
-.admin .an-products { min-width: 560px; }
+.admin .an-products { min-width: 560px; min-height: 0; }
 .admin .an-products__head,
 .admin .an-products__row {
   display: grid;
-  grid-template-columns: 28px minmax(130px, 2fr) 110px 56px 84px minmax(90px, 1fr);
-  gap: 10px;
+  grid-template-columns: 44px minmax(130px, 1.6fr) 84px 52px 92px minmax(140px, 1.5fr);
+  gap: 12px;
   align-items: center;
-  padding: 10px 8px;
-  font-size: var(--fs-xs);
+  padding: 0 12px;
+  font-size: var(--fs-sm);
 }
-.admin .an-products__head { color: var(--text-muted); font-size: var(--fs-in); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; background: var(--orange-soft); border-radius: 10px; }
+.admin .an-products__head {
+  min-height: 42px;
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: var(--fs-in);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--orange-soft);
+  border-radius: 999px;
+}
 .admin .an-products__list { margin: 0; padding: 0; list-style: none; }
-.admin .an-products__row { border-top: 1px solid var(--border); }
-.admin .an-products__row.is-best { background: var(--an-tint); }
-.admin .an-products__rank { color: var(--admin-red); font-weight: 800; }
-.admin .an-products__name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
-.admin .an-products__name small { flex-basis: 100%; color: var(--text-muted); }
-.admin .an-products__share { display: flex; align-items: center; gap: 8px; }
-.admin .an-products__share .an-bar { flex: 1; }
-.admin .an-best { padding: 1px 8px; border-radius: 999px; background: #fde68a; color: #7a4b00; font-size: 0.6rem; font-weight: 800; }
+.admin .an-products__row { min-height: 70px; border-top: 1px solid var(--border); }
+.admin .an-products__row:first-child { border-top: 0; }
+.admin .an-products__row.is-best { border-radius: 14px; }
+.admin .an-products__row.is-best + .admin .an-products__row { border-top-color: transparent; }
+.admin .an-products__row .dashboard-qty {
+  font-weight: 800;
+  color: var(--dashboard-qty);
+}
+.admin .an-products__rank {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%; /* keep 0 in Admin_3.css */
+  background: var(--dashboard-kpi-line, rgba(225, 71, 59, 0.28));
+  color: var(--dashboard-red, #e1473b);
+  font-size: var(--fs-sm);
+  font-weight: 800;
+}
+
+.admin .an-products__rank.is-first {
+  background: var(--dashboard-red, #e1473b);
+  color: #fff;
+}
+.admin .an-products__name { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; font-size: var(--fs-sm); }
+.admin .an-products__name small { color: var(--text-muted); font-size: var(--fs-in); }
+.admin .an-products__rating { display: inline-flex; align-items: center; gap: 4px; }
+.admin .an-products__share { display: flex; align-items: center; gap: 12px; }
+.admin .an-products__share .an-bar { flex: 1; height: 8px; }
+.admin .an-products__share b { min-width: 34px; text-align: right; font-size: var(--fs-xs); font-weight: 800; }
+.admin .an-best { padding: 1px 8px; border-radius: 999px; background: var(--yellow); color: var(--text); font-size: 0.6rem; font-weight: 800; }
 .admin .an-pill {
   display: inline-flex;
   align-items: center;
@@ -1795,7 +1837,7 @@
   align-items: center;
   padding: 12px;
   border-top: 1px solid var(--border);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-in);
 }
 .admin .an-history__who { display: flex; flex-direction: column; }
 .admin .an-history__code { color: var(--admin-red); font-weight: 700; }
@@ -1816,7 +1858,6 @@
   .admin .an-hero__tools { width: 100%; }
 }
 
-/* Export PDF (browser print → Save as PDF): hide the app chrome and the interactive controls */
 @media print {
   .admin .admin-top,
   .admin .an-toolbar,
@@ -1833,14 +1874,12 @@
   .admin .an-filter, .admin .an-row { transition: none; }
 }
 
-/* [ADD] Reviews tab filters (icon dropdowns reuse the .an-filter styles above) */
 .admin .an-filters--reviews { margin-bottom: 4px; }
 .admin .an-count {
   margin: 10px 0 12px;
   color: var(--text-muted);
   font-size: var(--fs-in);
 }
-/* [ADD] Reviews tab: "Store" / "Food · item" label on each review card */
 .admin-review__type {
   font-size: 0.75rem;
   padding: 2px 8px;

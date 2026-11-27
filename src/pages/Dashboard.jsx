@@ -141,14 +141,22 @@ const toMin = (t) => {
   const [h, m] = t.split(':').map(Number)
   return h * 60 + m
 }
-const isOpenNow = (open, close) => {
+// Days the stall is open, Monday first (index 0 = Mon ... 6 = Sun). Older stores with no saved days count as open every day.
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const DAY_FULL = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const normalizeDays = (d) => (Array.isArray(d) && d.length === 7 ? d.map(Boolean) : Array(7).fill(true))
+
+const isOpenNow = (open, close, days = Array(7).fill(true)) => {
   if (!open || !close) return false
   const now = new Date()
   const m = now.getHours() * 60 + now.getMinutes()
+  const today = (now.getDay() + 6) % 7 // JS Sunday = 0 -> our Sunday = 6
+  const yesterday = (today + 6) % 7
   const start = toMin(open)
   const end = toMin(close)
-  // Hours that run past midnight (e.g. 22:00 to 02:00) wrap around.
-  return start <= end ? m >= start && m < end : m >= start || m < end
+  // Hours that run past midnight (e.g. 22:00 to 02:00) wrap around: after midnight we are still in yesterday's shift.
+  if (start <= end) return !!days[today] && m >= start && m < end
+  return (!!days[today] && m >= start) || (!!days[yesterday] && m < end)
 }
 
 const readImage = (file, max = 900) =>
@@ -701,7 +709,7 @@ function DashboardTab({ history, storeName, flash, menu, reviews, itemReviews = 
       .sort((a, b) => b.score - a.score || b.sold - a.sold || b.revenue - a.revenue)
   }, [done, menu, foodRatings])
   const topProducts = products.slice(0, topN)
-  const maxShare = Math.max(1, ...topProducts.map((p) => p.share))
+  // [REMOVE] maxShare — the share bar now uses the real % directly
 
   // Sales by weekday (Mon → Sun)
   const byDay = useMemo(() => {
@@ -812,27 +820,32 @@ function DashboardTab({ history, storeName, flash, menu, reviews, itemReviews = 
                   <span>#</span><span>Product</span><span>Rating</span><span>Sold</span><span>Revenue</span><span>Sales share</span>
                 </div>
                 <ul>
+                  {/* [CHANGE] Rows restyled to the new design: numbered circle, "Best seller" tag under the name,
+                      plain ★ rating, bold numbers, share bar with the % at the right end */}
                   {topProducts.map((p, i) => (
                     <li key={p.key} className={`dbx-products__row${i === 0 ? ' is-best' : ''}`}>
-                      <span className="dbx-products__rank">{i + 1}</span>
+                      <span className={`dbx-products__rank${i === 0 ? ' is-first' : ''}`}>{i + 1}</span>
                       <span className="dbx-products__name">
                         <strong>{p.name}</strong>
                         {i === 0 && <span className="dbx-best">Best seller</span>}
                       </span>
-                      <span>
+                      <span className="dbx-products__rating">
                         {p.ratingAvg === null ? (
                           <span className="dbx-muted dbx-small">No ratings yet</span>
                         ) : (
-                          <span className="dbx-pill">
-                            <Icon name="starSolid" size={12} className="dbx-star" /> {p.ratingAvg.toFixed(1)} ({p.ratingCount})
-                          </span>
+                          <>
+                            <Icon name="starSolid" size={13} className="dbx-star" />
+                            <strong>{p.ratingAvg.toFixed(1)}</strong>
+                            {/* [REMOVE] the "(count)" next to the rating, as in the new design */}
+                          </>
                         )}
                       </span>
-                      <span>{p.sold}</span>
-                      <span>{p.revenue ? <Peso value={p.revenue} /> : '—'}</span>
+                      <strong>{p.sold}</strong>
+                      <strong>{p.revenue ? <Peso value={p.revenue} /> : '—'}</strong>
                       <span className="dbx-products__share">
-                        <span className="dbx-bar"><span className="dbx-bar__fill" style={{ width: `${(p.share / maxShare) * 100}%` }} /></span>
-                        <small>{p.share}%</small>
+                        {/* [CHANGE] bar length is the item's real share (was scaled against the biggest share) */}
+                        <span className="dbx-bar"><span className="dbx-bar__fill" style={{ width: `${p.share}%` }} /></span>
+                        <b>{p.share}%</b>
                       </span>
                     </li>
                   ))}
@@ -1482,6 +1495,228 @@ function StoreAvatar({ logo, name }) {
     : <span>{initials(name) || '?'}</span>
 }
 
+/* ------------------------------------------------------------------ */
+/*  Profile form pieces: dropdown, time picker, days-open circles      */
+/* ------------------------------------------------------------------ */
+const INFO_KEYS = ['name', 'description', 'category', 'phone', 'gcashNumber', 'gcashName'] // card 1: Store Identity & Info
+const LOC_KEYS = ['locationArea', 'daysOpen', 'hoursOpen', 'hoursClose'] // card 2: Location & Hours
+const FORM_KEYS = [...INFO_KEYS, ...LOC_KEYS]
+
+const ChevronIcon = () => (
+  <svg className="dashboard-dd__chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+)
+const CheckIcon = ({ size = 18, strokeWidth = 2.5 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+)
+
+// Dropdown (Category, Location). options: [{ value, label }]
+function Dropdown({ id, value, options, onChange, placeholder = 'Select' }) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef(null)
+  const list = useRef(null)
+  const selected = options.find((o) => String(o.value) === String(value))
+
+  // Close on outside click.
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [open])
+
+  // On open: scroll the chosen option to the middle and focus it.
+  useEffect(() => {
+    if (!open || !list.current) return
+    const ul = list.current
+    const el = ul.querySelector('[aria-selected="true"]') || ul.querySelector('[role="option"]')
+    if (!el) return
+    ul.scrollTop = Math.max(0, el.offsetTop - ul.clientHeight / 2 + el.offsetHeight / 2)
+    el.focus({ preventScroll: true })
+  }, [open])
+
+  const choose = (v) => {
+    onChange(String(v)) // same as the old <select>: the value is always a string
+    setOpen(false)
+    wrap.current?.querySelector('button')?.focus()
+  }
+
+  const onListKey = (e) => {
+    const items = [...list.current.querySelectorAll('[role="option"]')]
+    const i = items.indexOf(document.activeElement)
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[Math.min(items.length - 1, i + 1)]?.focus() }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, i - 1)]?.focus() }
+    else if (e.key === 'Home') { e.preventDefault(); items[0]?.focus() }
+    else if (e.key === 'End') { e.preventDefault(); items[items.length - 1]?.focus() }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (i > -1) choose(options[i].value) }
+    else if (e.key === 'Escape') { e.preventDefault(); setOpen(false); wrap.current?.querySelector('button')?.focus() }
+    else if (e.key === 'Tab') setOpen(false)
+  }
+
+  return (
+    <div className={`dashboard-dd ${open ? 'is-open' : ''}`} ref={wrap}>
+      <button type="button" id={id} className="dashboard-input dashboard-dd__btn"
+        aria-haspopup="listbox" aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true) } }}>
+        <span className={selected ? '' : 'is-placeholder'}>{selected ? selected.label : placeholder}</span>
+        <ChevronIcon />
+      </button>
+      {open && (
+        <ul className="dashboard-dd__list" role="listbox" aria-labelledby={id} ref={list} onKeyDown={onListKey}>
+          {options.map((o) => (
+            <li key={o.value} role="option" tabIndex={-1} className="dashboard-dd__opt"
+              aria-selected={String(o.value) === String(value)} onClick={() => choose(o.value)}>
+              <span>{o.label}</span>
+              <CheckIcon />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// Time picker: hour / minute / AM-PM columns. Value stays "HH:MM" (24-hour), same as before.
+const pad2 = (n) => String(n).padStart(2, '0')
+const to12 = (t) => {
+  const [h, m] = (t || '00:00').split(':').map(Number)
+  return { h: h % 12 || 12, m: m || 0, p: h >= 12 ? 'PM' : 'AM' }
+}
+const from12 = ({ h, m, p }) => `${pad2((h % 12) + (p === 'PM' ? 12 : 0))}:${pad2(m)}`
+const fmt12 = (t) => { const { h, m, p } = to12(t); return `${pad2(h)}:${pad2(m)} ${p}` }
+const TIME_COLS = [
+  { key: 'h', title: 'Hour', items: Array.from({ length: 12 }, (_, i) => ({ v: i + 1, label: pad2(i + 1) })) },
+  { key: 'm', title: 'Min', items: Array.from({ length: 60 }, (_, i) => ({ v: i, label: pad2(i) })) },
+  { key: 'p', title: 'AM/PM', items: [{ v: 'AM', label: 'AM' }, { v: 'PM', label: 'PM' }] },
+]
+
+function TimePicker({ id, value, onChange, align = 'left' }) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef(null)
+  const panel = useRef(null)
+  const cur = to12(value)
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [open])
+
+  // On open: centre each column on the current value and focus the hour.
+  useEffect(() => {
+    if (!open || !panel.current) return
+    panel.current.querySelectorAll('.dashboard-tp__col').forEach((col) => {
+      const el = col.querySelector('[aria-selected="true"]')
+      if (el) col.scrollTop = Math.max(0, el.offsetTop - col.clientHeight / 2 + el.offsetHeight / 2)
+    })
+    panel.current.querySelector('[tabindex="0"]')?.focus({ preventScroll: true })
+  }, [open])
+
+  const update = (patch) => onChange(from12({ ...cur, ...patch }))
+  const triggerBtn = () => wrap.current?.querySelector('.dashboard-dd__btn')
+
+  const onPanelKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); triggerBtn()?.focus(); return }
+    const col = e.target.closest?.('.dashboard-tp__col')
+    if (!col) return
+    const items = [...col.querySelectorAll('[role="option"]')]
+    const i = items.indexOf(e.target)
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const next = items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]
+      next?.click()
+      next?.focus()
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault()
+      const cols = [...panel.current.querySelectorAll('.dashboard-tp__col')]
+      const n = cols[Math.max(0, Math.min(cols.length - 1, cols.indexOf(col) + (e.key === 'ArrowRight' ? 1 : -1)))]
+      n?.querySelector('[tabindex="0"]')?.focus()
+    }
+  }
+
+  return (
+    <div className={`dashboard-dd ${open ? 'is-open' : ''}`} ref={wrap}>
+      <button type="button" id={id} className="dashboard-input dashboard-dd__btn"
+        aria-haspopup="dialog" aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true) } }}>
+        <span className={value ? '' : 'is-placeholder'}>{value ? fmt12(value) : '--:-- --'}</span>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M12 7v5h-3.5" /></svg>
+      </button>
+      {open && (
+        <div className={`dashboard-tp ${align === 'right' ? 'dashboard-tp--right' : ''}`} role="dialog" aria-label="Choose a time" ref={panel} onKeyDown={onPanelKey}>
+          <div className="dashboard-tp__cols">
+            {TIME_COLS.map((col) => (
+              <div key={col.key}>
+                <div className="dashboard-tp__head">{col.title}</div>
+                <div className="dashboard-tp__col" role="listbox" aria-label={col.title}>
+                  {col.items.map((it, idx) => {
+                    const on = !!value && cur[col.key] === it.v
+                    return (
+                      <button key={it.v} type="button" role="option" aria-selected={on}
+                        tabIndex={value ? (on ? 0 : -1) : (idx === 0 ? 0 : -1)}
+                        className="dashboard-tp__opt" onClick={() => update({ [col.key]: it.v })}>
+                        {it.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="dashboard-tp__foot">
+            <button type="button" className="dashboard-btn dashboard-btn--primary dashboard-btn--sm"
+              onClick={() => { setOpen(false); triggerBtn()?.focus() }}>Done</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// "Mon–Fri" / "Mon, Wed, Fri" from a list of day indexes
+const dayRanges = (idx) => {
+  const out = []
+  let i = 0
+  while (i < idx.length) {
+    let j = i
+    while (j + 1 < idx.length && idx[j + 1] === idx[j] + 1) j++
+    out.push(j - i >= 2 ? `${DAY_NAMES[idx[i]]}–${DAY_NAMES[idx[j]]}` : idx.slice(i, j + 1).map((k) => DAY_NAMES[k]).join(', '))
+    i = j + 1
+  }
+  return out.join(', ')
+}
+
+// Days-open circles + one-line summary
+function DaysPicker({ value, onChange, labelId }) {
+  const openIdx = value.flatMap((v, k) => (v ? [k] : []))
+  const closedIdx = value.flatMap((v, k) => (v ? [] : [k]))
+  const toggle = (k) => onChange(value.map((v, i) => (i === k ? !v : v)))
+  return (
+    <>
+      <div className="dashboard-days" role="group" aria-labelledby={labelId}>
+        {DAY_NAMES.map((n, k) => (
+          <button key={n} type="button" className={`dashboard-day ${value[k] ? 'is-on' : ''}`}
+            aria-pressed={value[k]} aria-label={DAY_FULL[k]} onClick={() => toggle(k)}>
+            <span className="dashboard-day__dot">
+              <span className="dashboard-day__on"><CheckIcon size={20} strokeWidth={3} />{/* [CHANGE] was size 26 */}</span>
+              <svg className="dashboard-day__off" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>
+            </span>
+            <span className="dashboard-day__name">{n}</span>
+          </button>
+        ))}
+      </div>
+      <p className="dashboard-daysum" aria-live="polite">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" /><path d="M8 3v4M16 3v4M3.5 10h17" /></svg>
+        {openIdx.length === 7 ? <span>Open <strong>every day</strong></span>
+          : openIdx.length === 0 ? <span><strong>Closed all week</strong> · pick at least one day</span>
+          : <span>Open <strong>{dayRanges(openIdx)}</strong> · Closed {dayRanges(closedIdx)}</span>}
+      </p>
+    </>
+  )
+}
+
 function ProfileTab({ saved, onSave, preorder, flash, vendor, categories }) {
 
   const [draft, setDraft] = useState(saved)
@@ -1492,10 +1727,36 @@ function ProfileTab({ saved, onSave, preorder, flash, vendor, categories }) {
   const [logoMenu, setLogoMenu] = useState(false)
   const [coverMenu, setCoverMenu] = useState(false)
 
-  const FORM_KEYS = ['name', 'description', 'category', 'phone', 'gcashNumber', 'gcashName', 'locationArea', 'hoursOpen', 'hoursClose']
-  const formOf = (o) => Object.fromEntries(FORM_KEYS.map((k) => [k, o[k]]))
-  const dirty = JSON.stringify(formOf(draft)) !== JSON.stringify(formOf(saved))
+  // When a card is saved the saved profile changes. Fields the vendor has not touched follow the new saved
+  // values; fields they are still editing (e.g. in the other card) are kept.
+  const prevSaved = useRef(saved)
+  useEffect(() => {
+    const prev = prevSaved.current
+    if (prev === saved) return
+    prevSaved.current = saved
+    setDraft((d) => {
+      const next = { ...d, cover: saved.cover, logo: saved.logo }
+      FORM_KEYS.forEach((k) => { if (JSON.stringify(d[k]) === JSON.stringify(prev[k])) next[k] = saved[k] })
+      return next
+    })
+  }, [saved])
+
+  // Each card has its own Discard / Save changes.
+  const formOf = (o, keys = FORM_KEYS) => Object.fromEntries(keys.map((k) => [k, o[k]]))
+  const isDirty = (keys) => JSON.stringify(formOf(draft, keys)) !== JSON.stringify(formOf(saved, keys))
+  const dirtyInfo = isDirty(INFO_KEYS)
+  const dirtyLoc = isDirty(LOC_KEYS)
   const set = (k) => (e) => setDraft((d) => ({ ...d, [k]: e.target.value }))
+  const setVal = (k) => (v) => setDraft((d) => ({ ...d, [k]: v }))
+  const discard = (keys) => setDraft((d) => ({ ...d, ...formOf(saved, keys) }))
+  const saveCard = (keys, msg) => { onSave({ ...saved, ...formOf(draft, keys) }); flash(msg) }
+  const noDays = !draft.daysOpen.some(Boolean)
+  const categoryOptions = categories.map((c) => ({ value: c.id, label: c.name }))
+  // keeps an older, typed-in location selectable so it isn't lost
+  const locationOptions = [
+    ...(draft.locationArea && !LOCATION_AREAS.includes(draft.locationArea) ? [draft.locationArea] : []),
+    ...LOCATION_AREAS,
+  ].map((a) => ({ value: a, label: a }))
 
   // Photo picker for cover / logo (shrinks the image, stores a data URL).
   const pick = (key) => (e) => {
@@ -1509,7 +1770,11 @@ function ProfileTab({ saved, onSave, preorder, flash, vendor, categories }) {
     })
   }
 
-  const open = isOpenNow(draft.hoursOpen, draft.hoursClose)
+  const open = isOpenNow(draft.hoursOpen, draft.hoursClose, draft.daysOpen)
+  // [CHANGE] NEW: open days for the preview badge ("Mon, Tue", "Mon–Fri", or "Daily"). Reuses dayRanges above.
+  const openDaysLabel = draft.daysOpen.every(Boolean)
+    ? 'Daily'
+    : dayRanges(draft.daysOpen.flatMap((v, k) => (v ? [k] : [])))
 
   // Philippine mobile number: shows 917 123 4567 after a fixed +63 prefix, saves as "+63 917 123 4567".
   const phoneDigits = phDigits(draft.phone)
@@ -1570,10 +1835,7 @@ function ProfileTab({ saved, onSave, preorder, flash, vendor, categories }) {
             <div className="dashboard-grid2 dashboard-grid2--phone">
               <div className="dashboard-field">
                 <label htmlFor="p-cat">Category</label>
-                <select id="p-cat" className="dashboard-input" value={draft.category} onChange={set('category')}>
-                  <option value="" disabled>Select a category</option>
-                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
+                <Dropdown id="p-cat" value={draft.category} onChange={setVal('category')} options={categoryOptions} placeholder="Select a category" />
               </div>
               <div className="dashboard-field">
                 <label htmlFor="p-phone">Contact Number</label>
@@ -1602,40 +1864,51 @@ function ProfileTab({ saved, onSave, preorder, flash, vendor, categories }) {
             </div>
           </section>
 
-          {/* Card 2: location & opening hours */}
+          {/* Card 1 buttons: no card around them, aligned right */}
+          {dirtyInfo && (
+            <div className="dashboard-actions">
+              <button type="button" className="dashboard-btn dashboard-btn--outline" onClick={() => discard(INFO_KEYS)}>
+                Discard
+              </button>
+              <button type="button" className="dashboard-btn dashboard-btn--primary" disabled={phoneBad}
+                onClick={() => saveCard(INFO_KEYS, 'Store info saved')}>
+                Save changes
+              </button>
+            </div>
+          )}
+
+          {/* Card 2: location, days & opening hours */}
           <section className="dashboard-card">
             <h2 className="dashboard-card__title">Location &amp; Hours</h2>
             <div className="dashboard-field">
               <label htmlFor="p-loc">Location/Stall Area</label>
-              <select id="p-loc" className="dashboard-input" value={draft.locationArea} onChange={set('locationArea')}>
-                <option value="" disabled>Select a location</option>
-                {/* keeps an older, typed-in location selectable so it isn't lost */}
-                {draft.locationArea && !LOCATION_AREAS.includes(draft.locationArea) && (
-                  <option value={draft.locationArea}>{draft.locationArea}</option>
-                )}
-                {LOCATION_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
-              </select>
+              <Dropdown id="p-loc" value={draft.locationArea} onChange={setVal('locationArea')} options={locationOptions} placeholder="Select a location" />
+            </div>
+            <div className="dashboard-field">
+              <span className="dashboard-field__label" id="p-days-label">Days Open</span>
+              <DaysPicker value={draft.daysOpen} onChange={setVal('daysOpen')} labelId="p-days-label" />
             </div>
             <div className="dashboard-grid2">
               <div className="dashboard-field">
                 <label htmlFor="p-open">Open</label>
-                <input id="p-open" type="time" className="dashboard-input" value={draft.hoursOpen} onChange={set('hoursOpen')} />
+                <TimePicker id="p-open" value={draft.hoursOpen} onChange={setVal('hoursOpen')} />
               </div>
               <div className="dashboard-field">
                 <label htmlFor="p-close">Closes</label>
-                <input id="p-close" type="time" className="dashboard-input" value={draft.hoursClose} onChange={set('hoursClose')} />
+                <TimePicker id="p-close" value={draft.hoursClose} onChange={setVal('hoursClose')} align="right" />
               </div>
             </div>
+            <p className="dashboard-hint">These hours apply to all open days.</p>
           </section>
 
-          {/* Save bar: discard or save the draft */}
-          {dirty && (
-            <div className="dashboard-savebar">
-              <button type="button" className="dashboard-btn dashboard-btn--outline" onClick={() => setDraft((d) => ({ ...d, ...formOf(saved) }))}>
+          {/* Card 2 buttons */}
+          {dirtyLoc && (
+            <div className="dashboard-actions">
+              <button type="button" className="dashboard-btn dashboard-btn--outline" onClick={() => discard(LOC_KEYS)}>
                 Discard
               </button>
-              <button type="button" className="dashboard-btn dashboard-btn--primary" disabled={phoneBad}
-                onClick={() => { onSave({ ...saved, ...formOf(draft) }); flash('Store profile saved') }}>
+              <button type="button" className="dashboard-btn dashboard-btn--primary" disabled={noDays}
+                onClick={() => saveCard(LOC_KEYS, 'Location & hours saved')}>
                 Save changes
               </button>
             </div>
@@ -1705,7 +1978,8 @@ function ProfileTab({ saved, onSave, preorder, flash, vendor, categories }) {
               <div className="dashboard-preview__title">
                 <h2>{draft.name || 'Your store name'}</h2>
                 <span className={`dashboard-badge dashboard-badge--sm ${open ? 'dashboard-badge--open' : 'dashboard-badge--cancelled'}`}>
-                  {open ? 'Open' : 'Closed'}
+                  {/* [CHANGE] CHANGED: open badge now also shows the open days (e.g. "Open · Mon, Tue"). Closed badge stays just "Closed". Badge colors are unchanged. */}
+                  {open ? `Open · ${openDaysLabel}` : 'Closed'}
                 </span>
                 <span className="dashboard-preview__preorder">{preorder ? <><span className="dashboard-preview__avail">Available </span>Pre-order</> : 'Listing only'}</span>
               </div>
@@ -2464,6 +2738,7 @@ export default function Dashboard() {
     locationArea: vendor?.locationArea ?? '',
     hoursOpen: vendor?.hoursOpen ?? '',
     hoursClose: vendor?.hoursClose ?? '',
+    daysOpen: normalizeDays(vendor?.daysOpen),
     cover: vendor?.cover ?? '',
     logo: vendor?.logo ?? '',
     phone: vendor?.phone ?? '',
@@ -2653,7 +2928,7 @@ export default function Dashboard() {
           <AccountTab history={allHistory} openCount={openCount} flash={flash} onDeleted={() => { auth?.logout?.(); navigate('/') }} />
         )}
         {tab === 'profile' && (
-          <ProfileTab key={JSON.stringify({ ...profile, cover: '', logo: '' })} saved={profile}
+          <ProfileTab key={vid} saved={profile}
             onSave={(info) => updateVendorInfo(vid, info)}
             preorder={preorder} flash={flash} vendor={vendor} categories={categories} />
         )}

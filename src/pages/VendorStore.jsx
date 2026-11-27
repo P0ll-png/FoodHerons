@@ -22,6 +22,24 @@ const Peso = ({ value }) => (
 const POPULAR_MIN_RATING = 4   // average stars (out of 5)
 const POPULAR_MIN_COUNT = 1    // minimum number of ratings; raise this once you have more reviews
 
+// [CHANGE] NEW: turns the vendor's days-open list (Mon first, 7 booleans) into "Mon, Tue" / "Mon–Fri" / "Daily" for the Open badge.
+// Returns '' when the vendor has no saved days, so the badge just says "Open Now" like before.
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const openDaysText = (days) => {
+  if (!Array.isArray(days) || days.length !== 7) return ''
+  const idx = days.flatMap((v, k) => (v ? [k] : []))
+  if (idx.length === 7) return 'Daily'
+  const out = []
+  let i = 0
+  while (i < idx.length) {
+    let j = i
+    while (j + 1 < idx.length && idx[j + 1] === idx[j] + 1) j++
+    out.push(j - i >= 2 ? `${DAY_NAMES[idx[i]]}–${DAY_NAMES[idx[j]]}` : idx.slice(i, j + 1).map((k) => DAY_NAMES[k]).join(', '))
+    i = j + 1
+  }
+  return out.join(', ')
+}
+
 export default function VendorStore() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -328,7 +346,8 @@ export default function VendorStore() {
         <div className="store-hero__title">
           <h1>{name}</h1>
           <span className={`badge ${isOpen ? 'badge--open' : 'badge--closed'}`}>
-            {isOpen ? 'Open Now' : 'Closed'}
+            {/* [CHANGE] CHANGED: open badge also shows the open days (e.g. "Open Now · Mon, Tue"). Closed badge stays just "Closed". Badge colors are unchanged. */}
+            {isOpen ? `Open Now${openDaysText(vendor.daysOpen) ? ` · ${openDaysText(vendor.daysOpen)}` : ''}` : 'Closed'}
           </span>
           <span className="store-hero__preorder">
             {preorderEnabled ? 'Available Pre-Order' : 'Listing only'}

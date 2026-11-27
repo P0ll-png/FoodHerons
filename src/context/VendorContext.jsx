@@ -17,11 +17,17 @@ const toMin = (t) => {
   return h * 60 + m
 }
 
-export const isOpenNow = (open, close, date = new Date()) => {
+// [CHANGE] CHANGED: added an optional 4th argument `days` (7 booleans, Mon first). Old calls that pass only (open, close, date) still work and count as open every day.
+// Same rules as the dashboard's isOpenNow: after midnight, an overnight shift (e.g. 22:00 to 02:00) still belongs to yesterday's day.
+export const isOpenNow = (open, close, date = new Date(), days = null) => {
   const m = date.getHours() * 60 + date.getMinutes()
   const start = toMin(open)
   const end = toMin(close)
-  return start <= end ? m >= start && m < end : m >= start || m < end
+  const ok = (i) => !Array.isArray(days) || days.length !== 7 || !!days[i]
+  const today = (date.getDay() + 6) % 7 // JS Sunday = 0 -> our Sunday = 6
+  const yesterday = (today + 6) % 7
+  if (start <= end) return ok(today) && m >= start && m < end
+  return (ok(today) && m >= start) || (ok(yesterday) && m < end)
 }
 
 // snake_case menu_items row -> camelCase UI menu item.
@@ -44,6 +50,7 @@ const mapVendor = (r, menu) => ({
   description: r.description,
   hoursOpen: r.hours_open,
   hoursClose: r.hours_close,
+  daysOpen: r.days_open, // [CHANGE] NEW: days the store is open (boolean[7], Mon first) read from the new days_open column; null for older stores
   rating: r.rating,
   reviews: r.review_count,
   phone: r.phone,
@@ -173,7 +180,7 @@ export function VendorProvider({ children }) {
     () =>
       rawVendors.map((v) => ({
         ...v,
-        isOpen: isOpenNow(v.hoursOpen, v.hoursClose, new Date(now)),
+        isOpen: isOpenNow(v.hoursOpen, v.hoursClose, new Date(now), v.daysOpen), // [CHANGE] CHANGED: pass the days open so a store is closed on its closed days
       })),
     [rawVendors, now]
   )
@@ -211,6 +218,7 @@ export function VendorProvider({ children }) {
       if (info.locationArea !== undefined) patch.location_area = info.locationArea
       if (info.hoursOpen !== undefined) patch.hours_open = info.hoursOpen
       if (info.hoursClose !== undefined) patch.hours_close = info.hoursClose
+      if (info.daysOpen !== undefined) patch.days_open = info.daysOpen // [CHANGE] NEW: save the days open (this was missing, so days reset on refresh)
       if (info.phone !== undefined) patch.phone = info.phone
       if (info.gcashNumber !== undefined) patch.gcash_number = info.gcashNumber
       if (info.gcashName !== undefined) patch.gcash_name = info.gcashName

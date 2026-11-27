@@ -929,3 +929,129 @@
 /* ADDED: keep footer-link targets clear of the sticky header */
 #campus-map,
 #vendors-near-you { scroll-margin-top: calc(var(--header-h) + 12px); }
+
+/* =====================================================================
+   [ADDED] AREA DROPDOWN POPOVER (custom listbox matching reference)
+   ===================================================================== */
+.area-dd {
+  position: relative;
+}
+
+.area-dd__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 36px;
+  height: 36px;
+  min-width: 150px;
+  padding: 0 16px 0 20px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid rgba(225, 71, 59, 0.45);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
+}
+
+.area-dd__btn.is-placeholder {
+  color: var(--text-faint);
+}
+
+.area-dd__btn:hover,
+.area-dd__btn.is-open {
+  border-color: var(--orange-dark);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12);
+}
+
+.area-dd__btn:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--orange) 25%, transparent);
+  outline-offset: 1px;
+}
+
+.area-dd__chev {
+  flex-shrink: 0;
+  color: var(--text);
+  transition: transform 0.15s ease;
+}
+
+.area-dd__btn.is-open .area-dd__chev {
+  transform: rotate(180deg);
+}
+
+.area-dd__list {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  min-width: 185px;
+  width: max-content;
+  max-width: 260px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.14);
+}
+
+.area-dd__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.area-dd__item:hover {
+  background: var(--orange-soft);
+  color: var(--ink);
+}
+
+.area-dd__item.is-selected {
+  color: var(--home-red, #e1473b);
+  font-weight: 700;
+}
+
+.area-dd__check {
+  flex-shrink: 0;
+  color: var(--home-red, #e1473b);
+}
+
+@media (max-width: 600px) {
+  .area-dd__btn {
+    min-width: 104px;
+    height: 34px;
+    min-height: 34px;
+    padding: 0 10px 0 12px;
+    font-size: var(--fs-in);
+  }
+
+  .area-dd__item {
+    padding: 8px 12px;
+    font-size: var(--fs-sm);
+  }
+}
+
+@media (max-width: 420px) {
+  .area-dd__btn {
+    min-width: 92px;
+  }
+}

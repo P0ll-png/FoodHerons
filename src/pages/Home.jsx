@@ -54,6 +54,86 @@ function useDragScroll() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/*  [ADDED] AreaSelect: custom dropdown matching the popup card      */
+/*  design (floating card, red active item + checkmark, all areas)     */
+/* ------------------------------------------------------------------ */
+function AreaSelect({ id, locationAreas = [], value, onChange }) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef(null)
+
+  const options = useMemo(
+    () => [
+      { value: 'all', label: 'All Areas' },
+      ...locationAreas.map((a) => ({ value: a.id, label: a.name })),
+    ],
+    [locationAreas]
+  )
+
+  const current = options.find((o) => o.value === value) ?? options[0]
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e) => {
+      if (!wrapRef.current?.contains(e.target)) setOpen(false)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDoc)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="area-dd" ref={wrapRef}>
+      <button
+        id={id}
+        type="button"
+        className={`area-dd__btn${open ? ' is-open' : ''}${value === 'all' ? ' is-placeholder' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span>{current.label}</span>
+        <svg className="area-dd__chev" width="12" height="8" viewBox="0 0 12 8" aria-hidden="true">
+          <path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+
+      {open && (
+        <ul className="area-dd__list" role="listbox" aria-label="Area">
+          {options.map((o) => {
+            const selected = o.value === value
+            return (
+              <li key={o.value} role="option" aria-selected={selected}>
+                <button
+                  type="button"
+                  className={`area-dd__item${selected ? ' is-selected' : ''}`}
+                  onClick={() => {
+                    onChange(o.value)
+                    setOpen(false)
+                  }}
+                >
+                  <span>{o.label}</span>
+                  {selected && (
+                    <svg className="area-dd__check" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6L9 17l-5-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /* ================================================================== */
 /*  VendorResults                                                      */
 /* ================================================================== */
@@ -111,20 +191,15 @@ function VendorResults({
       {/* ---------- Filter bar: [Area select] [Open now toggle] [Clear] ---------- */}
       {showFilters && (
         <div className="filters">
-          {/* Area dropdown */}
+          {/* [CHANGED] Custom Area dropdown with popup card design */}
           <div className="filters__group">
             <label className="filters__label" htmlFor={`${headingId}-area`}>Area</label>
-            <select
+            <AreaSelect
               id={`${headingId}-area`}
-              className={`select${area === 'all' ? ' select--placeholder' : ''}`}
+              locationAreas={locationAreas}
               value={area}
-              onChange={(e) => setArea(e.target.value)}
-            >
-              <option value="all">All Areas</option>
-              {locationAreas.map((a) => (
-                <option key={a.id} value={a.id}>{a.name}</option>
-              ))}
-            </select>
+              onChange={setArea}
+            />
           </div>
 
           {/* "Open now only" switch ("only" is hidden on very small phones via CSS) */}
