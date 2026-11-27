@@ -1000,3 +1000,36 @@ box-shadow: 0 6px 12px rgba(0, 0, 0, 0.14);
     animation: none;
   }
 }
+/* [CHANGE] ---------- Item rating badge (clickable, opens item reviews) ---------- */
+.menu-item__rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-in, 0.75rem);
+  font-weight: 700;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+.menu-item__rating span { font-weight: 500; color: var(--text-muted); }
+.menu-item__rating-star { color: #efad3a; }
+.menu-item__rating:hover { background: var(--orange-soft, #fdeadf); transform: translateY(-1px); }
+.menu-item__rating:active { transform: scale(0.95); }
+.menu-item__rating:focus-visible { outline: 2px solid #ED6728; outline-offset: 2px; }
+[data-theme="dark"] .menu-item__rating { background: rgba(255, 255, 255, 0.1); }
+
+/* [CHANGE] ---------- Popular filter chip ---------- */
+.store-filter__chip--popular {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.store-filter__chip--popular svg { color: #efad3a; }
+.store-filter__chip--active.store-filter__chip--popular svg { color: currentColor; }

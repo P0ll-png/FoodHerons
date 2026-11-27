@@ -1,3 +1,4 @@
+
 .order-page {
   min-height: 100%;
   padding: var(--space-6) var(--space-4) 48px;
@@ -1085,3 +1086,122 @@
 @media (max-width: 767px) {
   .refund-modal .cancel-modal__actions .refund-btn { flex: 1; min-width: 0; padding: 0 14px; }
 }
+
+/* [ADD] ==========================================================================
+   "Rate Your Experience" pop-up (store + food items), opened by "Leave a review".
+   Reuses the os-rv-* overlay, stars and buttons above; only the layout is new.
+   ========================================================================== */
+.os-rv-modal.os-rx {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100%);
+  max-height: min(740px, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;            /* only the body scrolls; header and footer stay put */
+  background: var(--surface, #fff);
+}
+.os-rx__head {
+  flex: none;
+  padding: 22px 24px 14px;
+  text-align: left;            /* [CHANGE] aligned to the left (was center) */
+  border-bottom: 1px solid var(--border-strong);
+}
+.os-rx__head h2 { margin: 0; font-size: var(--fs-base); font-weight: 800; }
+.os-rx__head p { margin: 2px 0 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); }
+.os-rx__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+/* store block: photo + title, then stars and quick tags underneath */
+.os-rx__store { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px 14px; padding: 16px 24px; }
+.os-rx__store h3 { margin: 0; font-size: var(--fs-sm); font-weight: 800; }
+.os-rx__store p { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
+.os-rx__stars { grid-column: 1 / -1; display: flex; justify-content: center; }
+.os-rx__chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.os-rx__chip {
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--orange-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+.os-rx__chip.is-on { background: #F4B8AC; border-color: #e36b67; color: var(--danger); }
+
+.os-rx__photo { display: block; flex-shrink: 0; width: 56px; height: 56px; border-radius: 12px; background: var(--orange); object-fit: cover; }
+.os-rx__photo--sm { width: 44px; height: 44px; border-radius: 10px; }
+
+/* one row per food item: photo | name ×qty | stars */
+.os-rx__items { list-style: none; margin: 0; padding: 0; }
+.os-rx__item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+  transition: background-color 0.15s ease;
+}
+.os-rx__item:hover,
+.os-rx__item:focus-within,
+.os-rx__item:has(.os-rx__item-link[aria-expanded="true"]) {
+  background-color: var(--orange-soft, #fdf1eb);
+}
+.os-rx__name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); font-weight: 700; overflow-wrap: anywhere; }
+/* [ADD] Clickable food item link inside ExperienceDialog */
+button.os-rx__item-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+button.os-rx__item-link:hover,
+.os-rx__item:hover button.os-rx__item-link,
+button.os-rx__item-link[aria-expanded="true"] {
+  color: var(--orange-dark, #c4410c);
+  text-decoration: none;
+}
+.os-rx__item-hint {
+  font-size: var(--fs-in);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.os-rx__qty { padding: 1px 8px; border-radius: 999px; background: var(--orange-soft); font-size: var(--fs-in); font-weight: 700; color: var(--text-muted); }
+
+/* footer: comment + the two buttons */
+.os-rx__foot { flex: none; padding: 14px 24px 20px; border-top: 1px solid var(--border-strong); background: var(--surface, #fff); }
+.os-rx__foot textarea {
+  display: block;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--red-soft) 70%, #fff);
+  border-radius: 16px;
+  background: var(--surface, #fff);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  resize: none;
+}
+.os-rx__foot textarea:focus { border-color: var(--orange); outline: none; box-shadow: 0 0 0 3px var(--orange-soft); }
+.os-rx__actions { display: flex; gap: 12px; margin-top: 14px; }
+.os-rx__actions .os-rv-btn { flex: 1; min-height: 44px; }
+.os-rx__actions .os-rv-btn--primary { flex: 1.5; }
+
+@media (max-width: 600px) {
+  .os-rx__head, .os-rx__store, .os-rx__item, .os-rx__foot { padding-left: 16px; padding-right: 16px; }
+}
+
+/* [CHANGE] question + stars (centered, with a word label) replace the old store photo/title block */
+.os-rx__store { display: block; text-align: center; padding: 18px 24px 8px; }
+.os-rx__q { margin: 0; font-size: var(--fs-sm); font-weight: 800; }
+.os-rx__stars { display: flex; justify-content: center; margin-top: 10px; }
+.os-rx__word { min-height: 1.4em; margin: 6px 0 0; font-size: var(--fs-sm); font-weight: 800; color: #A93508; }
+.os-rx__store .os-rx__chips { margin-top: 8px; }
+@media (max-width: 600px) { .os-rx__store { padding-left: 16px; padding-right: 16px; } }

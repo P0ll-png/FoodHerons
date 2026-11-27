@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import Icon from '../components/Icon'
+import EmptyState from '../components/EmptyState'
 import { useVendors } from '../context/VendorContext'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../lib/supabase'
@@ -45,11 +46,14 @@ const STATUS = {
   cancelled: { label: 'Canceled' },
 }
 const REJECT_REASONS = ['Out of stock', 'Closing soon', 'Too busy', 'Other']
+// [CHANGE] Date filter is now: Today, This week, This month, This year, All time
+//          (removed "Last 7 days" / "Last 30 days", and the `max` field — ranges are real calendar windows, see periodWindow)
 const RANGES = [
-  { id: 'today', label: 'Today', max: 0 },
-  { id: '7', label: 'Last 7 days', max: 6 },
-  { id: '30', label: 'Last 30 days', max: 29 },
-  { id: 'all', label: 'All time', max: Infinity },
+  { id: 'today', label: 'Today' },
+  { id: 'week', label: 'This week' },
+  { id: 'month', label: 'This month' },
+  { id: 'year', label: 'This year' },
+  { id: 'all', label: 'All time' },
 ]
 
 /* Price display: peso icon + number on one line, vertically aligned (styles: .price in Dashboard.css) */
@@ -60,14 +64,68 @@ const Peso = ({ value }) => (
   </span>
 )
 
-// Orders waiting longer than this (and not yet handed over) are flagged.
-const LATE_MINUTES = 20
+// ---------------------------------------------------------------------
+// Time rules for the order cards.
+// An order is flagged red ("late") once it has been in the same stage longer than its limit below.
+// NOTE: we only have the time the order was PLACED (placed_at), not when each stage started, so
+// "waiting" = minutes since the order was placed. Change the numbers here to tune the warnings.
+// Completed orders are never flagged.
+// ---------------------------------------------------------------------
+const LATE_MINUTES = 20 // fallback limit for any status not listed below
+const LATE_AFTER = {
+  awaiting_payment: 15, // student has not paid yet (Awaiting payment)
+  payment_submitted: 10, // GCash reference sent, vendor has not verified it yet (Needs review)
+  preparing: 20, // verified, still being cooked
+  ready: 15, // cooked, still not picked up
+}
 
+// Midnight (00:00) of the day a timestamp falls on. Used for "today only" checks.
+const startOfDay = (ts) => {
+  const d = new Date(ts)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+}
+
+// Whole minutes between a timestamp and now.
+// Returns null if the timestamp is missing/invalid, and never goes below 0
+// (a placed_at slightly in the future, from clock differences between devices, shows as "Just now").
+const minutesSince = (ts, now) => {
+  const t = Number(ts)
+  if (!Number.isFinite(t)) return null
+  return Math.max(0, Math.floor((now - t) / 60000))
+}
+
+// ---------------------------------------------------------------------
+// Auto-remove: an order that has sat in a stage longer than its limit below is HIDDEN from the Orders tab
+// (Payments / Preparing / Ready), from the tab counts and from the bell/nav badge. Same clock as LATE_AFTER:
+// minutes since the order was placed. Change the numbers (or delete a line to never hide that stage).
+// IMPORTANT: this only hides the order in this dashboard. The order itself is NOT cancelled or refunded
+// (orders can only be changed through the order service), so the student can still see it on their side.
+// ---------------------------------------------------------------------
+const EXPIRE_AFTER = {
+  awaiting_payment: 30, // student never paid
+  payment_submitted: 120, // paid but not verified
+  preparing: 120, // verified but never marked ready
+  ready: 180, // ready but never handed over
+}
+// True when an order is past its limit. Orders with a missing/invalid time are never hidden.
+const isExpired = (order, now) => {
+  const limit = EXPIRE_AFTER[order.status]
+  if (!limit) return false // completed / cancelled / unknown statuses are not auto-removed
+  if (order.refundPending) return false // rejected orders waiting for the student to confirm the refund stay visible
+  const mins = minutesSince(order.placedAt, now)
+  return mins !== null && mins >= limit
+}
+
+// "Just now" / "12 min ago" / "3 hrs ago" / "2 days ago"
 function timeAgo(mins) {
   if (mins < 1) return 'Just now'
   if (mins < 60) return `${mins} min ago`
-  const h = Math.floor(mins / 60)
-  return `${h} hr${h > 1 ? 's' : ''} ago`
+  if (mins < 1440) {
+    const h = Math.floor(mins / 60)
+    return `${h} hr${h > 1 ? 's' : ''} ago`
+  }
+  const d = Math.floor(mins / 1440)
+  return `${d} day${d > 1 ? 's' : ''} ago`
 }
 
 
@@ -229,15 +287,26 @@ function ItemList({ text }) {
   })
 }
 
+// Time shown on an order card.
+// - Completed: the clock time the order was placed.
+// - Anything else: how long it has been waiting, turning red once it passes the limit for its status (LATE_AFTER).
+// - Missing/invalid time: shows "—" instead of "NaN min ago".
+// Hovering shows the exact placed date/time, plus the limit when the order is late.
 function OrderTime({ order, now }) {
-  const mins = Math.max(0, Math.floor((now - order.placedAt) / 60000))
+  const mins = minutesSince(order.placedAt, now)
   const done = order.status === 'completed'
-  const late = !done && mins >= LATE_MINUTES
-  const label = done
-    ? new Date(order.placedAt).toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' })
-    : timeAgo(mins)
+  const limit = LATE_AFTER[order.status] ?? LATE_MINUTES
+  const late = !done && mins !== null && mins >= limit
+  let label = '—'
+  if (mins !== null) {
+    label = done
+      ? new Date(order.placedAt).toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' })
+      : timeAgo(mins)
+  }
+  const placed = mins === null ? '' : `Placed ${new Date(order.placedAt).toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+  const title = late ? `Waiting longer than ${limit} min. ${placed}` : placed || undefined
   return (
-    <span className={`dashboard-order__time ${late ? 'is-late' : ''}`} title={late ? 'Waiting a long time' : undefined}>
+    <span className={`dashboard-order__time ${late ? 'is-late' : ''}`} title={title}>
       {label}
     </span>
   )
@@ -258,14 +327,22 @@ function OrderThumb({ order, menu }) {
 function OrdersTab({ orders, menu, preorder, onTurnOn, onStatus, payments, onVerify, onRejectPayment, onView }) {
   const [filter, setFilter] = useState('payments') // Payments is the first/default tab
   const now = useNow()
+  // Orders to list in the tabs below. "Completed" only keeps orders from TODAY (older ones live in the
+  // Dashboard page's order history). `now` is a dependency so the list also resets when midnight passes.
+  const todayStart = startOfDay(now)
+  const visible = useMemo(
+    () => orders.filter((o) => o.status !== 'completed' || o.placedAt >= todayStart),
+    [orders, todayStart]
+  )
+  // Number on each tab (Preparing / Ready / Completed); Completed counts today's orders only
   const counts = useMemo(
-    () => Object.fromEntries(STATUS_ORDER.map((s) => [s, orders.filter((o) => o.status === s).length])),
-    [orders]
+    () => Object.fromEntries(STATUS_ORDER.map((s) => [s, visible.filter((o) => o.status === s).length])),
+    [visible]
   )
   // number shown on the Payments tab = payments waiting for review
   const paymentCount = payments.filter((o) => o.status === 'payment_submitted' && !o.refundPending).length
-  const active = orders.length - counts.completed
-  const shown = orders.filter((o) => o.status === filter)
+  const active = visible.filter((o) => o.status !== 'completed').length // orders still being handled
+  const shown = visible.filter((o) => o.status === filter)
 
   if (!preorder) {
     return (
@@ -396,29 +473,250 @@ function RejectDialog({ order, onCancel, onConfirm }) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Dashboard home: finance summary + order history                                                   */
+/*  [CHANGE] Dashboard home — rewritten as a store analytics page:      */
+/*  filters (date + best-seller count) → 4 stat cards → best sellers +  */
+/*  sales by day + ratings → order history.                             */
+/*  Old version: finance summary + status/date drop-downs + order list. */
 /* ------------------------------------------------------------------ */
-function DashboardTab({ history, storeName, flash }) {
-  // Filters: date range (defaults to Today), status tab and search text.
+
+// [ADD] Date window for a range + the equally long window just before it (for "vs previous period").
+//       "This month" is compared with the same elapsed time last month, so the trend is fair.
+const DAY_MS = 864e5
+function periodWindow(key) {
+  const now = new Date()
+  const nowMs = now.getTime()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  let from = null
+  let prevFrom = null
+  if (key === 'today') {
+    from = startOfToday
+    prevFrom = from - DAY_MS
+  } else if (key === 'week') {
+    const sinceMonday = (now.getDay() + 6) % 7 // weeks start on Monday
+    from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday).getTime()
+    prevFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday - 7).getTime()
+  } else if (key === 'month') {
+    from = new Date(now.getFullYear(), now.getMonth(), 1).getTime()
+    prevFrom = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime()
+  } else if (key === 'year') {
+    from = new Date(now.getFullYear(), 0, 1).getTime()
+    prevFrom = new Date(now.getFullYear() - 1, 0, 1).getTime()
+  }
+  if (from === null) return { from: null, to: null, prevFrom: null, prevTo: null } // all time: nothing to compare
+  return { from, to: null, prevFrom, prevTo: prevFrom + (nowMs - from) }
+}
+const inWindow = (ts, from, to) => {
+  const t = typeof ts === 'number' ? ts : new Date(ts).getTime()
+  if (Number.isNaN(t)) return false
+  return (from == null || t >= from) && (to == null || t < to)
+}
+// % change, or null when there is nothing to compare with
+const pctChange = (cur, prev) => (prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null)
+
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const BEST_SELLER_OPTIONS = [
+  { value: 3, label: 'Top 3' },
+  { value: 5, label: 'Top 5' },
+  { value: 10, label: 'Top 10' },
+]
+const HISTORY_PAGE = 8 // order-history rows per "Show more"
+const ITEM_REVIEWS_TABLE = 'item_reviews' // [ADD] Supabase table holding food-item reviews (used by the Reviews page)
+// [ADD] Best sellers are ranked by BOTH food sales (units sold) and food ratings (weights add up to 1).
+//       Ratings are "smoothed" toward the menu's average so an item with one 5★ can't beat a proven seller:
+//       it takes about BEST_PRIOR_RATINGS ratings before an item's own average counts for most.
+const BEST_UNITS_WEIGHT = 0.6
+const BEST_RATING_WEIGHT = 0.4
+const BEST_PRIOR_RATINGS = 3
+// [ADD] Only ratings of 1-5 count. A missing/0 rating used to be read as 0 and dragged averages down.
+const validRating = (r) => { const n = Number(r); return Number.isFinite(n) && n >= 1 && n <= 5 }
+const compactNum = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(Math.round(n)))
+
+// [ADD] Icon-led drop-down (replaces the text-labelled "Date range" / "Status" selects).
+//       The text label stays as aria-label + tooltip for screen readers.
+function FilterMenu({ icon, label, options, value, onChange }) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef(null)
+  const current = options.find((o) => o.value === value) ?? options[0]
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e) => { if (!wrapRef.current?.contains(e.target)) setOpen(false) }
+    const onKey = (e) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', onDoc)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="dbx-menu" ref={wrapRef}>
+      <button type="button" className={`dbx-filter${open ? ' is-open' : ''}`}
+        aria-haspopup="listbox" aria-expanded={open}
+        aria-label={`${label}: ${current.label}`} title={label}
+        onClick={() => setOpen((o) => !o)}>
+        <Icon name={icon} size={16} />
+        <span>{current.label}</span>
+        <Icon name="chevronDown" size={14} />
+      </button>
+      {open && (
+        <ul className="dbx-menu__list" role="listbox" aria-label={label}>
+          {options.map((o) => (
+            <li key={o.value} role="option" aria-selected={o.value === value}>
+              <button type="button" className={`dbx-menu__item${o.value === value ? ' is-selected' : ''}`}
+                onClick={() => { onChange(o.value); setOpen(false) }}>
+                <span>{o.label}</span>
+                {o.value === value && <Icon name="check" size={14} />}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// [ADD] "▲ 12% vs previous period" line under a stat card
+function Delta({ value }) {
+  if (value === null || value === undefined) return <p className="dashboard-stat__note">No previous data to compare</p>
+  const up = value >= 0
+  return (
+    <p className="dashboard-stat__note dbx-delta">
+      <Icon name={up ? 'caretUp' : 'caretDown'} size={10} /> {Math.abs(value)}% vs previous period
+    </p>
+  )
+}
+
+function DashboardTab({ history, storeName, flash, menu, reviews, itemReviews = [], onSeeReviews }) {
+  // Filters: date range (defaults to Today), how many best sellers to list, order-history status.
+  // [CHANGE] the old Date range / Status <select>s are now icon drop-downs; "Top 3 / Top 5" is new.
   const [range, setRange] = useState('today')
+  const [topN, setTopN] = useState(5)
   const [status, setStatus] = useState('all')
-  const [q, setQ] = useState('')
+  const [visible, setVisible] = useState(HISTORY_PAGE)
 
-  // Orders that fall inside the selected date range.
-  const inRange = useMemo(() => {
-    const max = RANGES.find((r) => r.id === range).max
-    return history.filter((o) => o.daysAgo <= max)
-  }, [history, range])
+  const win = useMemo(() => periodWindow(range), [range, history])
+  const hasPrev = win.prevFrom !== null
 
-  // Numbers for the four summary cards.
+  // Orders / reviews inside the selected range, and inside the range right before it
+  const inRange = useMemo(() => history.filter((o) => inWindow(o.placedAt, win.from, win.to)), [history, win])
+  const revs = useMemo(() => reviews.filter((r) => validRating(r.rating) && inWindow(r.created_at, win.from, win.to)), [reviews, win])
+  // [ADD] food reviews (item_reviews) inside the range, with the food name, rating and comment
+  const foodReviews = useMemo(() => {
+    const out = []
+    itemReviews.forEach((r) => {
+      if (!validRating(r.rating) || !inWindow(r.created_at, win.from, win.to)) return
+      const m = menu.find((x) => String(x.id) === String(r.menu_item_id ?? r.item_id))
+      out.push({
+        id: r.id,
+        itemId: String(r.menu_item_id),
+        item: m?.name || r.ordered_summary || '',
+        rating: Number(r.rating),
+        createdAt: new Date(r.created_at).getTime(),
+        name: pickString(r, REVIEW_NAME_KEYS) || 'Student',
+        text: reviewText(r),
+      })
+    })
+    return out.sort((a, b) => b.createdAt - a.createdAt)
+  }, [itemReviews, menu, win])
+  const foodRatings = useMemo(() => {
+    const byName = new Map()
+    foodReviews.forEach((r) => {
+      const e = byName.get(r.itemId) ?? { sum: 0, count: 0 } // keyed by menu_item_id, not by name
+      e.sum += r.rating
+      e.count += 1
+      byName.set(r.itemId, e)
+    })
+    return byName
+  }, [foodReviews])
+  const prevOrders = useMemo(
+    () => (hasPrev ? history.filter((o) => inWindow(o.placedAt, win.prevFrom, win.prevTo)) : []),
+    [history, win, hasPrev]
+  )
+
+  // Numbers for the four stat cards (sales/orders = completed orders only)
   const done = inRange.filter((o) => o.status === 'completed')
   const cancelled = inRange.filter((o) => o.status === 'cancelled')
-  const revenue = done.reduce((n, o) => n + o.total, 0)
-  const avg = done.length ? Math.round(revenue / done.length) : 0
-  const rangeName = { today: 'today', 7: 'last 7 days', 30: 'last 30 days', all: 'all time' }[range]
+  const sales = done.reduce((n, o) => n + o.total, 0)
+  const ratingAvg = revs.length ? revs.reduce((n, r) => n + Number(r.rating || 0), 0) / revs.length : null
+  const completion = done.length + cancelled.length ? done.length / (done.length + cancelled.length) : null
+  const prevDone = prevOrders.filter((o) => o.status === 'completed')
+  const prevCancelled = prevOrders.filter((o) => o.status === 'cancelled')
+  const prevSales = prevDone.reduce((n, o) => n + o.total, 0)
+  const prevCompletion = prevDone.length + prevCancelled.length ? prevDone.length / (prevDone.length + prevCancelled.length) : null
+  const salesTrend = hasPrev ? pctChange(sales, prevSales) : null
+  const completionPct = completion === null ? null : Math.round(completion * 100)
+  const completionDelta = hasPrev && completion !== null && prevCompletion !== null ? Math.round((completion - prevCompletion) * 100) : null
 
-  // Export the in-range completed orders as a PDF revenue report. Groups by the
-  // real calendar day via the canonical placedAt on each row (DOM-free builder).
+  // Best sellers: units sold per item (parsed from "2× Tapsilog, 1× Iced Tea").
+  // Revenue = units × the item's CURRENT menu price (order lines don't store a price here).
+  // [CHANGE] Item ratings come from the food reviews (item_reviews). Only when an item has none do we fall back
+  // to matching store reviews by their "ordered_summary" text. Ranking = sales + ratings (see BEST_*_WEIGHT).
+  const products = useMemo(() => {
+    const byId = new Map(menu.map((m) => [String(m.id), m]))
+    const map = new Map()
+    const add = (line) => {
+      const qty = Number(line.qty)
+      if (!(qty > 0)) return
+      const id = line.id != null ? String(line.id) : null
+      const key = id ?? `name:${String(line.name || '').trim().toLowerCase()}`
+      const m = id ? byId.get(id) : null
+      const name = m?.name || String(line.name || '').trim() // current menu name, else the name on the order
+      if (!name) return
+      const price = Number.isFinite(line.price) && line.price > 0 ? line.price : Number(m?.price ?? 0) // price paid on the order
+      const p = map.get(key) ?? { key, id, name, sold: 0, revenue: 0 }
+      p.sold += qty
+      p.revenue += qty * price
+      map.set(key, p)
+    }
+    done.forEach((o) => {
+      if (o.lines?.length) { o.lines.forEach(add); return }
+      String(o.items || '').split(/,\s*(?=\d+\s*[×x]\s*)/i).forEach((part) => {
+        const mm = part.match(/^(\d+)\s*[×x]\s*(.+)$/i)
+        if (mm) add({ name: mm[2].trim(), qty: Number(mm[1]) })
+      })
+    })
+    const list = [...map.values()]
+    const totalRev = list.reduce((n, p) => n + p.revenue, 0)
+    const totalSold = list.reduce((n, p) => n + p.sold, 0)
+    const rated = list.map((p) => {
+      // Only this food's own reviews count. A store review covers a whole order, so it is not a rating of one food.
+      const food = p.id != null ? foodRatings.get(String(p.id)) : null
+      return { ...p, ratingCount: food ? food.count : 0, ratingAvg: food ? food.sum / food.count : null }
+    })
+    const topSold = Math.max(1, ...rated.map((p) => p.sold))
+    const ratingTotal = rated.reduce((n, p) => n + p.ratingCount, 0)
+    const meanRating = ratingTotal ? rated.reduce((n, p) => n + (p.ratingAvg ?? 0) * p.ratingCount, 0) / ratingTotal : 3.5
+    return rated
+      .map((p) => {
+        const n = p.ratingCount
+        const smoothed = (n / (n + BEST_PRIOR_RATINGS)) * (p.ratingAvg ?? meanRating) + (BEST_PRIOR_RATINGS / (n + BEST_PRIOR_RATINGS)) * meanRating
+        return {
+          ...p,
+          share: totalRev ? Math.round((p.revenue / totalRev) * 100) : totalSold ? Math.round((p.sold / totalSold) * 100) : 0,
+          score: BEST_UNITS_WEIGHT * (p.sold / topSold) + BEST_RATING_WEIGHT * (smoothed / 5),
+        }
+      })
+      .sort((a, b) => b.score - a.score || b.sold - a.sold || b.revenue - a.revenue)
+  }, [done, menu, foodRatings])
+  const topProducts = products.slice(0, topN)
+  const maxShare = Math.max(1, ...topProducts.map((p) => p.share))
+
+  // Sales by weekday (Mon → Sun)
+  const byDay = useMemo(() => {
+    const days = Array(7).fill(0)
+    done.forEach((o) => { days[(new Date(o.placedAt).getDay() + 6) % 7] += o.total })
+    return days
+  }, [done])
+  const maxDay = Math.max(...byDay)
+  const peakIdx = maxDay > 0 ? byDay.indexOf(maxDay) : -1
+
+  // Ratings 5★ → 1★
+  const dist = [5, 4, 3, 2, 1].map((n) => ({ n, count: revs.filter((r) => Math.round(Number(r.rating)) === n).length }))
+  const maxDist = Math.max(1, ...dist.map((d) => d.count))
+
+  // Export the in-range completed orders as a PDF revenue report (unchanged logic).
   const exportPdf = () => {
     try {
       const { days, grandTotal, orderCount } = aggregateByDay(done)
@@ -439,35 +737,23 @@ function DashboardTab({ history, storeName, flash }) {
     }
   }
 
-  // Revenue of the period right before the selected one (yesterday, the 7 days before, etc.)
-  // so the revenue card can show a "+x% vs ..." trend. "All time" has nothing to compare with.
-  const trend = useMemo(() => {
-    const span = { today: 1, 7: 7, 30: 30 }[range]
-    if (!span) return null
-    const sum = (list) => list.filter((o) => o.status === 'completed').reduce((n, o) => n + o.total, 0)
-    const prev = sum(history.filter((o) => o.daysAgo >= span && o.daysAgo < span * 2))
-    const label = { today: 'Yesterday', 7: 'Previous 7 days', 30: 'Previous 30 days' }[range]
-    if (prev === 0) return { text: 'No sales', label, dir: 'flat' }
-    const pct = ((revenue - prev) / prev) * 100
-    const dir = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat'
-    return { text: `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`, label, dir }
-  }, [history, range, revenue])
-
-  // Rows shown in the history list (status filter + search + newest first).
-  const list = useMemo(() => {
-    const term = q.trim().toLowerCase()
-    return inRange
-      .filter((o) => status === 'all' || o.status === status)
-      .filter((o) => !term || o.id.toLowerCase().includes(term) || o.name.toLowerCase().includes(term))
-      .sort((a, b) => a.daysAgo - b.daysAgo)
-  }, [inRange, status, q])
-
-  // Group the rows by day so each day gets its own heading.
+  // Order history rows: status filter, newest first, grouped by day
+  const list = useMemo(
+    () => inRange.filter((o) => status === 'all' || o.status === status).sort((a, b) => b.placedAt - a.placedAt),
+    [inRange, status]
+  )
+  const shownRows = list.slice(0, visible)
   const groups = useMemo(() => {
     const map = new Map()
-    list.forEach((o) => map.set(o.daysAgo, [...(map.get(o.daysAgo) ?? []), o]))
+    shownRows.forEach((o) => map.set(o.daysAgo, [...(map.get(o.daysAgo) ?? []), o]))
     return [...map.entries()]
-  }, [list])
+  }, [shownRows])
+
+  const statusOptions = [
+    { value: 'all', label: 'All' },
+    { value: 'completed', label: 'Completed' },
+    { value: 'cancelled', label: 'Canceled' },
+  ]
 
   return (
     <>
@@ -479,90 +765,465 @@ function DashboardTab({ history, storeName, flash }) {
         </button>
       </PageHead>
 
-      {/* Date range filter (Today / Last 7 days / Last 30 days / All time) */}
-      <div className="dashboard-pills" role="group" aria-label="Date range">
-        {RANGES.map((r) => (
-          <Pill key={r.id} active={range === r.id} onClick={() => setRange(r.id)}>{r.label}</Pill>
-        ))}
+      {/* [ADD] Filters: date + how many best sellers to show (icons only, no text labels) */}
+      <div className="dbx-filters" role="group" aria-label="Dashboard filters">
+        <FilterMenu icon="calendar" label="Date" options={RANGES.map((r) => ({ value: r.id, label: r.label }))} value={range}
+          onChange={(v) => { setRange(v); setVisible(HISTORY_PAGE) }} />
+        <FilterMenu icon="trophy" label="Best sellers" options={BEST_SELLER_OPTIONS} value={topN} onChange={setTopN} />
       </div>
 
-      {/* Summary cards: revenue, completed, average order, canceled */}
+      {/* Stat cards: sales, orders, average rating, completion rate */}
       <div className="dashboard-kpis">
         <div className="dashboard-kpi dashboard-kpi--revenue">
-          <p className="dashboard-stat__label">Total revenue {rangeName}</p>
-          <p className="dashboard-kpi__num"><Peso value={revenue} /></p>
-          <p className="dashboard-stat__note dashboard-stat__trend">
-            {trend ? (
-              <>
-                <span className={`dashboard-trend dashboard-trend--${trend.dir}`}>{trend.text}</span>
-                <span>vs {trend.label}</span>
-              </>
-            ) : (
-              <span>From {done.length} completed {done.length === 1 ? 'order' : 'orders'}</span>
-            )}
+          <p className="dashboard-stat__label">Sales</p>
+          <p className="dashboard-kpi__num"><Peso value={sales} /></p>
+          <Delta value={salesTrend} />
+        </div>
+        <div className="dashboard-kpi">
+          <p className="dashboard-stat__label">Orders</p>
+          <p className="dashboard-kpi__num">{done.length}</p>
+          <p className="dashboard-stat__note">
+            {done.length ? <>Average <Peso value={Math.round(sales / done.length)} /> per order</> : 'No completed orders'}
           </p>
         </div>
         <div className="dashboard-kpi">
-          <p className="dashboard-stat__label">Completed</p>
-          <p className="dashboard-kpi__num">{done.length}</p>
-          <p className="dashboard-stat__note">Orders Handed Over</p>
+          <p className="dashboard-stat__label">Average rating</p>
+          <p className="dashboard-kpi__num">{ratingAvg === null ? '—' : ratingAvg.toFixed(1)}</p>
+          <p className="dashboard-stat__note">From {revs.length} {revs.length === 1 ? 'rating' : 'ratings'}</p>
         </div>
         <div className="dashboard-kpi">
-          <p className="dashboard-stat__label">Average order</p>
-          <p className="dashboard-kpi__num"><Peso value={avg} /></p>
-          <p className="dashboard-stat__note">Based on {done.length} {done.length === 1 ? 'order' : 'orders'}</p>
-        </div>
-        <div className="dashboard-kpi">
-          <p className="dashboard-stat__label">Canceled</p>
-          <p className="dashboard-kpi__num">{cancelled.length}</p>
-          <p className="dashboard-stat__note">Not counted in revenue</p>
+          <p className="dashboard-stat__label">Completion rate</p>
+          <p className="dashboard-kpi__num">{completionPct === null ? '—' : `${completionPct}%`}</p>
+          <Delta value={completionDelta} />
         </div>
       </div>
 
-      {/* Status filter tabs + search box */}
-      <div className="dashboard-toolbar">
-        <div className="dashboard-pills dashboard-pills--flush" role="group" aria-label="Filter by status">
-          <Pill active={status === 'all'} count={inRange.length} onClick={() => setStatus('all')}>All</Pill>
-          <Pill active={status === 'completed'} count={done.length} onClick={() => setStatus('completed')}>Completed</Pill>
-          <Pill active={status === 'cancelled'} count={cancelled.length} onClick={() => setStatus('cancelled')}>Canceled</Pill>
-        </div>
-        <SearchBox value={q} onChange={setQ} placeholder="Order no. or student" />
-      </div>
+      <div className="dbx-grid">
+        {/* Best sellers */}
+        <section className="dbx-card">
+          <header className="dbx-card__head">
+            <h2>Best sellers</h2>
+            <span className="dbx-muted">Top {topN} · by units sold and ratings</span>
+          </header>
+          {topProducts.length ? (
+            <div className="dbx-scroll">
+              <div className="dbx-products">
+                <div className="dbx-products__head" aria-hidden="true">
+                  <span>#</span><span>Product</span><span>Rating</span><span>Sold</span><span>Revenue</span><span>Sales share</span>
+                </div>
+                <ul>
+                  {topProducts.map((p, i) => (
+                    <li key={p.key} className={`dbx-products__row${i === 0 ? ' is-best' : ''}`}>
+                      <span className="dbx-products__rank">{i + 1}</span>
+                      <span className="dbx-products__name">
+                        <strong>{p.name}</strong>
+                        {i === 0 && <span className="dbx-best">Best seller</span>}
+                      </span>
+                      <span>
+                        {p.ratingAvg === null ? (
+                          <span className="dbx-muted dbx-small">No ratings yet</span>
+                        ) : (
+                          <span className="dbx-pill">
+                            <Icon name="starSolid" size={12} className="dbx-star" /> {p.ratingAvg.toFixed(1)} ({p.ratingCount})
+                          </span>
+                        )}
+                      </span>
+                      <span>{p.sold}</span>
+                      <span>{p.revenue ? <Peso value={p.revenue} /> : '—'}</span>
+                      <span className="dbx-products__share">
+                        <span className="dbx-bar"><span className="dbx-bar__fill" style={{ width: `${(p.share / maxShare) * 100}%` }} /></span>
+                        <small>{p.share}%</small>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          ) : (
+            <EmptyState compact icon="trophy" title="No best sellers yet" text="Best sellers show up once orders are completed in this date range." />
+          )}
+        </section>
 
-      {/* Order history list, grouped by day */}
-      {groups.length === 0 ? (
-        <div className="dashboard-empty dashboard-empty--small">
-          <h2>No orders in this range</h2>
-          <p>Try a longer date range or clear the search.</p>
-        </div>
-      ) : (
-        <div className="dashboard-table">
-          {groups.map(([daysAgo, rows]) => (
-            <section key={daysAgo} aria-label={dayLabel(daysAgo)}>
-              <h2 className="dashboard-table__day">{dayLabel(daysAgo)}</h2>
-              <ul>
-                {rows.map((o) => (
-                  <li key={o.id} className="dashboard-row">
-                    {/* Order number + student */}
-                    <div className="dashboard-order__who">
-                      <span className="dashboard-order__id">{o.id}</span>
-                      <strong>{o.name}</strong>
-                    </div>
-                    {/* Items (and cancel reason, if any) */}
-                    <p className="dashboard-order__items">
-                      <ItemList text={o.items} />
-                      {o.reason && <span className="dashboard-row__reason"> · {o.reason}</span>}
-                    </p>
-                    {/* Total + status badge */}
-                    <span className="dashboard-order__total"><Peso value={o.total} /></span>
-                    <span className={`dashboard-badge dashboard-badge--${o.status}`}>{STATUS[o.status].label}</span>
+        {/* Side column: sales by day + ratings */}
+        <div className="dbx-side">
+          <section className="dbx-card">
+            <header className="dbx-card__head">
+              <h2>Sales by day</h2>
+              <span className="dbx-muted">{peakIdx >= 0 ? `Best: ${DAY_LABELS[peakIdx]}` : ''}</span>
+            </header>
+            {maxDay <= 0 ? (
+              <EmptyState compact icon="history" title="No sales yet" text="Completed orders in this range will appear here." />
+            ) : (
+            <div className="dbx-days" role="img" aria-label="Sales by day of the week">
+              {byDay.map((v, i) => (
+                <div key={DAY_LABELS[i]} className={`dbx-days__col${i === peakIdx ? ' is-peak' : ''}`}>
+                  <span className="dbx-days__val">{v > 0 ? compactNum(v) : ''}</span>
+                  <span className="dbx-days__bar" style={{ height: `${maxDay ? Math.max(4, (v / maxDay) * 100) : 4}%` }} />
+                  <span className="dbx-days__lbl">{DAY_LABELS[i]}</span>
+                </div>
+              ))}
+            </div>
+            )}
+          </section>
+
+          <section className="dbx-card">
+            <header className="dbx-card__head">
+              <h2>Ratings</h2>
+              {/* [ADD] "See reviews" opens the new Reviews page (tab 'reviews') */}
+              <button type="button" className="dbx-seeall" onClick={() => onSeeReviews(range)}>
+                See reviews
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+              </button>
+            </header>
+            {revs.length === 0 && foodReviews.length === 0 ? (
+              <EmptyState compact icon="star" title="No ratings yet" text="Student ratings and comments will show up here." />
+            ) : (<>
+            <div className="dbx-ratings">
+              <div className="dbx-ratings__score">
+                <strong>{ratingAvg === null ? '—' : ratingAvg.toFixed(1)}</strong>
+                <span className="dbx-stars" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <Icon key={n} name={ratingAvg !== null && n <= Math.round(ratingAvg) ? 'starFilled' : 'star'} size={12} className="dbx-star" />
+                  ))}
+                </span>
+                <small>{revs.length} {revs.length === 1 ? 'store review' : 'store reviews'}</small>
+                <small className="dbx-muted">{foodReviews.length} food {foodReviews.length === 1 ? 'rating' : 'ratings'}</small>
+              </div>
+              <ul className="dbx-dist">
+                {dist.map((d) => (
+                  <li key={d.n}>
+                    <span>{d.n}</span>
+                    <Icon name="starSolid" size={10} className="dbx-star" />
+                    <span className="dbx-bar"><span className="dbx-bar__fill dbx-bar__fill--gold" style={{ width: `${(d.count / maxDist) * 100}%` }} /></span>
+                    <span className="dbx-dist__n">{d.count}</span>
                   </li>
                 ))}
               </ul>
-            </section>
-          ))}
+            </div>
+            </>)}
+          </section>
         </div>
+      </div>
+
+      {/* Order history, grouped by day */}
+      <section className="dbx-card">
+        <header className="dbx-card__head">
+          <div>
+            <h2>Order history</h2>
+            <span className="dbx-muted dbx-small">
+              Showing {shownRows.length} of {list.length} {list.length === 1 ? 'order' : 'orders'}, newest first
+            </span>
+          </div>
+          <FilterMenu icon="filter" label="Status" options={statusOptions} value={status}
+            onChange={(v) => { setStatus(v); setVisible(HISTORY_PAGE) }} />
+        </header>
+        {groups.length === 0 ? (
+          <EmptyState compact icon="history" title="No orders in this range" text="Try a longer date range or another status." />
+        ) : (
+          <div className="dashboard-table">
+            {groups.map(([daysAgo, rows]) => (
+              <section key={daysAgo} aria-label={dayLabel(daysAgo)}>
+                <h3 className="dashboard-table__day">{dayLabel(daysAgo)}</h3>
+                <ul>
+                  {rows.map((o) => (
+                    <li key={o.id} className="dashboard-row">
+                      {/* Order number + student */}
+                      <div className="dashboard-order__who">
+                        <span className="dashboard-order__id">{o.id}</span>
+                        <strong>{o.name}</strong>
+                      </div>
+                      {/* Items (and cancel reason, if any) */}
+                      <p className="dashboard-order__items">
+                        <ItemList text={o.items} />
+                        {o.reason && <span className="dashboard-row__reason"> · {o.reason}</span>}
+                      </p>
+                      {/* Total + status badge */}
+                      <span className="dashboard-order__total"><Peso value={o.total} /></span>
+                      <span className={`dashboard-badge dashboard-badge--${o.status}`}>{STATUS[o.status].label}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        )}
+        {list.length > shownRows.length && (
+          <div className="dbx-more">
+            <button type="button" className="dashboard-btn dashboard-btn--outline" onClick={() => setVisible((v) => v + HISTORY_PAGE)}>
+              Show more orders
+            </button>
+          </div>
+        )}
+      </section>
+    </>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/*  [ADD] Reviews page (opened from "See reviews" in the Ratings card)  */
+/*  Filters: date (Today / Last 7 days / Last 30 days / All time) and   */
+/*  type (All / Store reviews / Food reviews). Read-only for vendors.   */
+/* ------------------------------------------------------------------ */
+const REVIEW_RANGES = RANGES.map((r) => ({ value: r.id, label: r.label })) // [CHANGE] same ranges as the dashboard, so counts match
+const REVIEW_TYPES = [
+  { value: 'all', label: 'All reviews' },
+  { value: 'store', label: 'Store reviews' },
+  { value: 'food', label: 'Food reviews' },
+]
+// [ADD] Order of the list. Only offered while "Food reviews" is selected.
+const REVIEW_SORTS = [
+  { value: 'newest', label: 'Newest' },
+  { value: 'highest', label: 'Highest rating' },
+  { value: 'lowest', label: 'Lowest rating' },
+]
+const REVIEWS_PAGE = 8 // review cards per "Show more"
+
+// Start of the selected window: the same windows the dashboard uses (This week = since Monday, etc.)
+const reviewFrom = (key) => periodWindow(key).from
+const reviewAgo = (ts) => {
+  const diff = Math.max(0, Date.now() - ts)
+  const d = Math.floor(diff / DAY_MS)
+  if (d < 1) {
+    const h = Math.floor(diff / 3600000)
+    return h < 1 ? 'Just now' : `${h} hour${h === 1 ? '' : 's'} ago`
+  }
+  if (d < 7) return `${d} day${d === 1 ? '' : 's'} ago`
+  if (d < 30) { const w = Math.floor(d / 7); return `${w} week${w === 1 ? '' : 's'} ago` }
+  if (d < 365) { const m = Math.floor(d / 30); return `${m} month${m === 1 ? '' : 's'} ago` }
+  const y = Math.floor(d / 365)
+  return `${y} year${y === 1 ? '' : 's'} ago`
+}
+
+// [ADD] Field readers for the Reviews page. They try several likely column names, so one wrong guess
+// doesn't blank out a name or comment. Student name order: a name column on the review -> the name on the
+// linked order (order_id, the same pickup name the Orders tab shows) -> "Student".
+const REVIEW_NAME_KEYS = ['author_name', 'reviewer_name', 'student_name', 'customer_name', 'full_name'] // item_reviews: author_name
+const REVIEW_TEXT_KEYS = ['text', 'comment'] // item_reviews.text (store reviews may use comment) // item_reviews: text (max 200 chars)
+const pickString = (r, keys) => {
+  for (const k of keys) {
+    const v = r[k]
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return ''
+}
+// Quick tags (Fresh / Fast Pickup / Great Taste) + the written comment, joined like the store reviews pop-up: "Great Taste, Fast Pickup · comment"
+const reviewText = (r) => {
+  const t = r.tags ?? r.quick_tags ?? r.tag_list
+  const tags = Array.isArray(t) ? t.join(', ') : typeof t === 'string' ? t : ''
+  return [tags, pickString(r, REVIEW_TEXT_KEYS)].filter(Boolean).join(' · ')
+}
+
+// Row of 5 stars (solid when filled, outline when empty), same look as the reviews pop-up.
+function ReviewStars({ value, size = 13 }) {
+  return (
+    <span className="dbx-stars" role="img" aria-label={`${value} out of 5 stars`}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <Icon key={n} name={n <= Math.round(value) ? 'starFilled' : 'star'} size={size}
+          className={n <= Math.round(value) ? 'dbx-star' : 'dbx-star dbx-star--off'} />
+      ))}
+    </span>
+  )
+}
+
+function ReviewsTab({ reviews, itemReviews, menu, orderInfo, onBack, initialRange = 'all', initialType = 'all' }) {
+  const [range, setRange] = useState(initialRange)
+  const [type, setType] = useState(initialType)
+  const [sort, setSort] = useState('newest') // only applies while type === 'food'
+  const [visible, setVisible] = useState(REVIEWS_PAGE)
+  const sortBy = type === 'food' ? sort : 'newest'
+
+  // Open the page at the top (the dashboard page may have been scrolled down when "See reviews" was clicked).
+  useEffect(() => {
+    window.scrollTo?.(0, 0)
+    document.querySelector('.dashboard')?.scrollTo?.(0, 0)
+  }, [])
+
+  // One common shape for both kinds of review.
+  // NOTE: column names are read with fallbacks (reviewer_name / comment / item_name ...) so a small
+  // naming difference in the database doesn't break the page. Adjust here if yours differ.
+  const all = useMemo(() => {
+    let warned = false
+    const common = (r, kind) => {
+      const order = orderInfo.get(String(r.order_id))
+      const name = pickString(r, REVIEW_NAME_KEYS) || order?.name || ''
+      if (!name && !warned) {
+        warned = true
+        console.warn('Reviews page: no student name found on a review. Its columns are:', Object.keys(r))
+      }
+      return {
+        id: `${kind}-${r.id}`,
+        kind,
+        rating: Number(r.rating || 0),
+        createdAt: new Date(r.created_at).getTime(),
+        name: name || 'Student',
+        text: reviewText(r),
+        ordered: r.ordered_summary || order?.items || '',
+      }
+    }
+    const store = reviews.map((r) => common(r, 'store'))
+    const food = itemReviews.map((r) => {
+      const itemId = r.menu_item_id ?? r.item_id
+      return {
+        ...common(r, 'food'), // food review: shows only its own comment (item_reviews.text)
+        // item_reviews.menu_item_id is text and matches menu[].id; if that item was deleted, fall back to what the student ordered
+        item: menu.find((m) => String(m.id) === String(itemId))?.name || r.ordered_summary || 'Menu item',
+      }
+    })
+    return [...store, ...food].filter((r) => !Number.isNaN(r.createdAt) && validRating(r.rating))
+  }, [reviews, itemReviews, menu, orderInfo])
+
+  // Apply both filters, newest first
+  const from = reviewFrom(range)
+  const list = useMemo(
+    () => all
+      .filter((r) => (type === 'all' || r.kind === type) && (from === null || r.createdAt >= from))
+      .sort((a, b) => {
+        if (sortBy === 'highest') return b.rating - a.rating || b.createdAt - a.createdAt
+        if (sortBy === 'lowest') return a.rating - b.rating || b.createdAt - a.createdAt
+        return b.createdAt - a.createdAt
+      }),
+    [all, type, from, sortBy]
+  )
+  const shown = list.slice(0, visible)
+
+  // Summary numbers for whatever is currently filtered
+  const avg = list.length ? list.reduce((n, r) => n + r.rating, 0) / list.length : null
+  const dist = [5, 4, 3, 2, 1].map((n) => ({ n, count: list.filter((r) => Math.round(r.rating) === n).length }))
+  const maxDist = Math.max(1, ...dist.map((d) => d.count))
+  // [ADD] Most rated food: the items with the most ratings in the current filters (ties: higher average first)
+  const topFood = useMemo(() => {
+    const map = new Map()
+    list.filter((r) => r.kind === 'food').forEach((r) => {
+      const p = map.get(r.item) ?? { name: r.item, count: 0, sum: 0 }
+      p.count += 1
+      p.sum += r.rating
+      map.set(r.item, p)
+    })
+    return [...map.values()]
+      .map((p) => ({ ...p, avg: p.sum / p.count }))
+      .sort((a, b) => b.count - a.count || b.avg - a.avg)
+      .slice(0, 3)
+  }, [list])
+  const showFoodStat = type !== 'store'
+  const storeCount = list.filter((r) => r.kind === 'store').length
+  const foodCount = list.length - storeCount
+
+  const typeLabel = REVIEW_TYPES.find((t) => t.value === type).label.toLowerCase()
+
+  return (
+    <>
+      <PageHead title="Reviews" sub="See what students say about your store and your food.">
+        <button type="button" className="dashboard-btn dashboard-btn--outline" onClick={onBack}>
+          <Icon name="back" size={16} />
+          Back to dashboard
+        </button>
+      </PageHead>
+
+      {/* Filters: date + review type (icon drop-downs, same as the dashboard) */}
+      <div className="dbx-filters" role="group" aria-label="Review filters">
+        <FilterMenu icon="calendar" label="Date" options={REVIEW_RANGES} value={range}
+          onChange={(v) => { setRange(v); setVisible(REVIEWS_PAGE) }} />
+        <FilterMenu icon="filter" label="Review type" options={REVIEW_TYPES} value={type}
+          onChange={(v) => { setType(v); setSort('newest'); setVisible(REVIEWS_PAGE) }} />
+        {/* [ADD] Appears only when "Food reviews" is selected */}
+        {type === 'food' && (
+          <FilterMenu icon="star" label="Sort food reviews" options={REVIEW_SORTS} value={sort}
+            onChange={(v) => { setSort(v); setVisible(REVIEWS_PAGE) }} />
+        )}
+      </div>
+
+      {/* Summary: average, star bars, store/food split */}
+      <div className={showFoodStat ? 'dbx-grid dbx-grid--even' : undefined}>
+      <section className="dbx-card" aria-label="Rating summary">
+        <div className="dbx-ratings dbx-ratings--page">
+          <div className="dbx-ratings__score">
+            <strong>{avg === null ? '—' : avg.toFixed(1)}</strong>
+            <ReviewStars value={avg ?? 0} size={16} />
+            <small>{list.length} {list.length === 1 ? 'review' : 'reviews'}</small>
+            <small className="dbx-muted">{storeCount} store · {foodCount} food</small>
+          </div>
+          <ul className="dbx-dist">
+            {dist.map((d) => (
+              <li key={d.n}>
+                <span>{d.n}</span>
+                <Icon name="starFilled" size={10} className="dbx-star" />
+                <span className="dbx-bar"><span className="dbx-bar__fill dbx-bar__fill--gold" style={{ width: `${(d.count / maxDist) * 100}%` }} /></span>
+                <span className="dbx-dist__n">{d.count}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      {/* [ADD] Most rated food (hidden while "Store reviews" is selected) */}
+      {showFoodStat && (
+        <section className="dbx-card" aria-label="Most rated food">
+          <header className="dbx-card__head">
+            <h2>Most rated food</h2>
+            <span className="dbx-muted dbx-small">By number of ratings</span>
+          </header>
+          {topFood.length === 0 ? (
+            <EmptyState compact icon="star" title="No food reviews yet" text="Ratings and comments on your food will show here." />
+          ) : (
+            <ol className="dbx-topfood">
+              {topFood.map((p, i) => (
+                <li key={p.name} className={`dbx-topfood__row${i === 0 ? ' is-best' : ''}`}>
+                  <span className="dbx-products__rank">{i + 1}</span>
+                  <span className="dbx-topfood__name">
+                    <strong>{p.name}</strong>
+                    <small className="dbx-muted">{p.count} {p.count === 1 ? 'rating' : 'ratings'}</small>
+                  </span>
+                  <span className="dbx-pill">
+                    <Icon name="starSolid" size={12} className="dbx-star" /> {p.avg.toFixed(1)}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
       )}
+      </div>
+
+      {/* Review list */}
+      <section className="dbx-card">
+        <header className="dbx-card__head">
+          <div>
+            <h2>Student reviews</h2>
+            <span className="dbx-muted dbx-small">
+              Showing {shown.length} of {list.length} {typeLabel}, {sortBy === 'highest' ? 'highest rated first' : sortBy === 'lowest' ? 'lowest rated first' : 'newest first'}
+            </span>
+          </div>
+        </header>
+        {list.length === 0 ? (
+          <EmptyState compact icon="star" title="No reviews found" text="Try a longer date range or another review type." />
+        ) : (
+          <ul className="dbx-rvlist">
+            {shown.map((r) => (
+              <li key={r.id} className="dbx-rv">
+                <div className="dbx-rv__top">
+                  <p className="dbx-rv__name">{r.name}</p>
+                  <span className={`dbx-rv__tag dbx-rv__tag--${r.kind}`}>
+                    {r.kind === 'food' ? `Food · ${r.item}` : 'Store'}
+                  </span>
+                </div>
+                <div className="dbx-rv__meta">
+                  <ReviewStars value={r.rating} />
+                  <span>{reviewAgo(r.createdAt)}</span>
+                </div>
+                {r.ordered && <p className="dbx-rv__ordered">Ordered: {r.ordered}</p>}
+                {r.text && <p className="dbx-rv__text">{r.text}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {list.length > shown.length && (
+          <div className="dbx-more">
+            <button type="button" className="dashboard-btn dashboard-btn--outline" onClick={() => setVisible((v) => v + REVIEWS_PAGE)}>
+              Show more reviews
+            </button>
+          </div>
+        )}
+      </section>
     </>
   )
 }
@@ -1689,10 +2350,13 @@ const daysAgoFrom = (ts) => {
 export default function Dashboard() {
   const navigate = useNavigate()
   const auth = useAuth()
-  const [tab, setTab] = useState('dashboard') // dashboard | orders | menu | profile | settings
+  const [tab, setTab] = useState('dashboard') // dashboard | orders | menu | profile | settings | reviews
   const [orders, setOrders] = useState([]) // active orders (read-only from Supabase)
   const [history, setHistory] = useState([]) // completed/cancelled orders (read-only)
   const [payments, setPayments] = useState([]) // awaiting_payment + payment_submitted (pre-queue)
+  const [reviews, setReviews] = useState([]) // [ADD] this store's reviews (for the Dashboard ratings + best-seller ratings)
+  const [reviewsStart, setReviewsStart] = useState({ range: 'all', type: 'store' }) // [ADD] filters the Reviews page opens with (copied from the Ratings card)
+  const [itemReviews, setItemReviews] = useState([]) // [ADD] reviews of individual food items (Reviews page)
   const [rejecting, setRejecting] = useState(null)
   const [toast, setToast] = useState('')
 
@@ -1729,7 +2393,7 @@ export default function Dashboard() {
     if (!currentVendorId) return
     const { data, error } = await supabase
       .from('orders')
-      .select('id, code, pickup_name, status, total, placed_at, cancel_reason, gcash_reference, payment_screenshot_path, refund_requested_at, order_items(name, qty)')
+      .select('id, code, pickup_name, status, total, placed_at, cancel_reason, gcash_reference, payment_screenshot_path, refund_requested_at, order_items(menu_item_id, name, qty, unit_price)')
       .eq('vendor_id', currentVendorId)
       .order('placed_at', { ascending: false })
     if (error) { console.error('Failed to load orders:', error); return }
@@ -1743,6 +2407,7 @@ export default function Dashboard() {
         id: o.code, // display code (FH-000123) shown in the UI
         name: o.pickup_name,
         items: itemsText(o.order_items),
+        lines: (o.order_items ?? []).map((oi) => ({ id: oi.menu_item_id, name: oi.name, qty: Number(oi.qty) || 0, price: Number(oi.unit_price) || 0 })), // [ADD] exact lines (id, qty, price paid) for Best sellers
         total: Number(o.total),
         status: o.status,
         // Vendor rejected + refunded, but the student has not confirmed the refund yet (order is NOT canceled until they do)
@@ -1765,6 +2430,32 @@ export default function Dashboard() {
   }, [currentVendorId])
 
   useEffect(() => { loadOrders() }, [loadOrders])
+
+  // [ADD] Load this store's reviews. A failure only leaves the ratings empty; it never blocks the page.
+  const loadReviews = useCallback(async () => {
+    if (!currentVendorId) return
+    const { data, error } = await supabase
+      .from('reviews')
+      .select('*') // [CHANGE] was a short column list; the Reviews page also needs the reviewer name + comment
+      .eq('vendor_id', currentVendorId)
+    if (error) { console.warn('Failed to load reviews:', error.message); return }
+    setReviews(data ?? [])
+  }, [currentVendorId])
+  useEffect(() => { loadReviews() }, [loadReviews])
+
+  // [ADD] Reviews of individual food items (shown under "Food reviews" on the Reviews page).
+  // Table name is an assumption: change ITEM_REVIEWS_TABLE if yours is called something else.
+  // A failure only leaves the food list empty; it never blocks the page.
+  const loadItemReviews = useCallback(async () => {
+    if (!currentVendorId) return
+    const { data, error } = await supabase
+      .from(ITEM_REVIEWS_TABLE)
+      .select('*')
+      .eq('vendor_id', currentVendorId)
+    if (error) { console.warn('Failed to load food reviews:', error.message); return }
+    setItemReviews(data ?? [])
+  }, [currentVendorId])
+  useEffect(() => { loadItemReviews() }, [loadItemReviews])
 
   const profile = useMemo(() => ({
     name: vendor?.name ?? '',
@@ -1876,8 +2567,21 @@ export default function Dashboard() {
   // cancelPayment removed (Cancel option removed from Payments)
 
   // Payments waiting for the vendor to verify
-  const submittedCount = payments.filter((o) => o.status === 'payment_submitted' && !o.refundPending).length
+  // Auto-remove stale orders from what the vendor sees (see EXPIRE_AFTER). `now` ticks every 30 s, so orders
+  // disappear on their own without a refresh. Everything below that the vendor SEES uses these live lists.
+  const now = useNow()
+  const liveOrders = useMemo(() => orders.filter((o) => !isExpired(o, now)), [orders, now])
+  const livePayments = useMemo(() => payments.filter((o) => !isExpired(o, now)), [payments, now])
+  const submittedCount = livePayments.filter((o) => o.status === 'payment_submitted' && !o.refundPending).length
   const pendingCount = submittedCount // Bell dot = payments waiting (Pending stage no longer exists); payments are handled inside Orders > Payments
+  // [ADD] order UUID -> pickup name + items, so the Reviews page can show who ordered (reviews link to an order via order_id)
+  const orderInfo = useMemo(() => {
+    const m = new Map()
+    ;[...orders, ...history, ...payments].forEach((o) => m.set(String(o.uuid), { name: o.name, items: o.items }))
+    return m
+  }, [orders, history, payments])
+  // NOTE: openCount deliberately uses ALL orders (including hidden stale ones): it blocks deleting the account
+  // while any order is still open in the database.
   const openCount = orders.filter((o) => o.status !== 'completed').length // orders still being handled
 
   // No store linked to this account yet: show a message instead of crashing
@@ -1926,12 +2630,17 @@ export default function Dashboard() {
           </div>
         )}
         {tab === 'dashboard' && (preorder
-          ? <DashboardTab history={allHistory} storeName={vendor?.name ?? 'Store'} flash={flash} />
+          ? <DashboardTab history={allHistory} storeName={vendor?.name ?? 'Store'} flash={flash} menu={menu} reviews={reviews} itemReviews={itemReviews} onSeeReviews={(r) => { setReviewsStart({ range: r, type: 'store' }); setTab('reviews') }} />
           : <HistoryUnavailable onTurnOn={() => setPreorder(true)} />)}
+        {/* [ADD] Reviews page (opened from "See reviews" in the Ratings card) */}
+        {tab === 'reviews' && (
+          <ReviewsTab key={`${reviewsStart.range}-${reviewsStart.type}`} reviews={reviews} itemReviews={itemReviews} menu={menu} orderInfo={orderInfo}
+            initialRange={reviewsStart.range} initialType={reviewsStart.type} onBack={() => setTab('dashboard')} />
+        )}
         {/* Orders page (includes the Payments filter tab) */}
         {tab === 'orders' && (
-          <OrdersTab orders={orders} menu={menu} preorder={preorder} onTurnOn={() => setPreorder(true)}
-            onStatus={changeStatus} payments={payments} onVerify={verifyPayment}
+          <OrdersTab orders={liveOrders} menu={menu} preorder={preorder} onTurnOn={() => setPreorder(true)}
+            onStatus={changeStatus} payments={livePayments} onVerify={verifyPayment}
             onRejectPayment={openPaymentReject} onView={viewScreenshot} />
         )}
         {tab === 'menu' && (

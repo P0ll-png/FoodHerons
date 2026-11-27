@@ -1,7 +1,10 @@
+
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import Icon from '../components/Icon'
+import RateItemModal from '../components/RateItemModal' 
 import { useVendors } from '../context/VendorContext'
+import { useAuth } from '../context/AuthContext'   // [ADD] needed to save food item ratings (student id + name)
 import { supabase } from '../lib/supabase'
 import { submitPayment, transitionOrder } from '../lib/api'
 import './OrderStatus.css'
@@ -237,74 +240,170 @@ function CancelDialog({ busy, error, onClose, onConfirm }) {
   )
 }
 
-// [CHANGE] The inline ReviewForm was replaced by this pop-up. It copies the "Write a Review"
-// pop-up from the Reviews tab in Profile (same layout: vendor photo + "How was ...?" +
-// "Order ... is ready to rate.", 5 outline stars, textarea, Save Review / Cancel).
-// It uses its own os-rv-* classes (see OrderStatus.css) so it does not depend on Profile.css.
-// [CHANGE] now also works as the "Edit Review" pop-up: pass `initial` ({ rating, text }) to pre-fill it
-// (same as the Edit Review pop-up in Profile).
-function ReviewDialog({ vendorName, orderCode, initial, onClose, onSubmit }) {
-  const isEdit = !!initial
-  const [rating, setRating] = useState(initial?.rating || 0)
-  const [text, setText] = useState(initial?.text || '')
+// [ADD] "Rate Your Experience" pop-up: opened by "Leave a review" (same design as "Write a review" in Profile).
+// Rates the store (stars + quick tags), each food item of the order (own stars) and an optional comment.
+// `items` = [{ menuItemId, name, qty, image }]; onSubmit({ rating, text, itemRatings }) must throw an Error if saving fails.
+// [ADD] Find a vendor's menu items however the vendor object stores them (`menu`, `items`, `menuItems` or `menu_items`;
+// a flat list, or categories that each hold `items`). Returns a flat array of { id, name, image, ... }.
+const menuOf = (vendor) => {
+  const raw = vendor?.menu ?? vendor?.items ?? vendor?.menuItems ?? vendor?.menu_items ?? []
+  return (Array.isArray(raw) ? raw : Object.values(raw)).flatMap((x) => (Array.isArray(x?.items) ? x.items : [x]))
+}
+// [ADD] compare names ignoring case and extra spaces
+const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase()
+
+const QUICK_TAGS = ['Fresh', 'Fast Pickup', 'Great Taste']   // tap-to-add phrases, saved at the start of the store comment
+const RATE_WORDS = ['Poor', 'Fair', 'Okay', 'Good', 'Great']  // label under the stars
+
+// Split a saved comment back into its quick tags and the free-text part, e.g. "Fresh, Fast Pickup · Loved it" (used when editing)
+const splitTags = (text = '') => {
+  const [first, ...rest] = text.split(' · ')
+  const parts = first ? first.split(', ') : []
+  return parts.length && parts.every((t) => QUICK_TAGS.includes(t)) ? { tags: parts, comment: rest.join(' · ') } : { tags: [], comment: text }
+}
+
+// Row of 5 tappable stars (uses the same icon names as the rest of the page: star = outline, starFilled = filled)
+function StarPicker({ value, onChange, size = 22, label }) {
+  return (
+    <span className="os-rv-stars" role="radiogroup" aria-label={label}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button key={n} type="button" role="radio" aria-checked={n === value} aria-label={`${n} star${n > 1 ? 's' : ''}`} onClick={() => onChange(n)}>
+          <Icon name={n <= value ? 'starFilled' : 'star'} size={size} />
+        </button>
+      ))}
+    </span>
+  )
+}
+
+function ExperienceDialog({ vendorName, orderCode, items, initial, onClose, onSubmit, onRateItem }) { // [CHANGE] added onRateItem
+  const isEdit = !!initial                                           // [CHANGE] same pop-up is used for "Edit review", pre-filled
+  const start = splitTags(initial?.text || '')
+  const [storeRating, setStoreRating] = useState(initial?.rating || 0)   // store stars (required)
+  const [tags, setTags] = useState(start.tags)                           // selected quick tags
+  // { [menuItemId]: stars }, starting with the stars of items that were already rated
+  const [itemRatings, setItemRatings] = useState(() => Object.fromEntries(items.filter((it) => it.rating).map((it) => [it.menuItemId, it.rating])))
+  const [text, setText] = useState(start.comment)                        // overall comment (optional)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [activeItem, setActiveItem] = useState(null)   // [CHANGE] NEW: food item currently open in RateItemModal
+  // [CHANGE] NEW: comment written for each food item, shown under the item here ({ [menuItemId]: text }); starts with saved comments
+  const [itemComments, setItemComments] = useState(() => Object.fromEntries(items.filter((it) => it.text).map((it) => [it.menuItemId, it.text])))
 
-  // Close with Escape (not while the review is being saved)
+  // Close with Escape (not while saving, and not while RateItemModal is open on top)
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && !busy && onClose()
+    const onKey = (e) => e.key === 'Escape' && !busy && !activeItem && onClose() // [CHANGE] don't close this pop-up if RateItemModal is open
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, onClose])
+  }, [busy, activeItem, onClose])
 
-  const submit = async (e) => {
-    e.preventDefault()
-    if (!rating || busy) return // Save Review stays disabled until a star is picked
+  const toggleTag = (t) => setTags((l) => (l.includes(t) ? l.filter((x) => x !== t) : [...l, t]))
+
+  // Submit: send the store rating + comment (tags first) + only the items that got stars
+  const submit = async () => {
+    if (!storeRating || busy) return
     setBusy(true)
     setError('')
     try {
-      await onSubmit({ rating, text: text.trim() })
+      await onSubmit({
+        rating: storeRating,
+        text: [tags.join(', '), text.trim()].filter(Boolean).join(' · '),   // e.g. "Fresh, Fast Pickup · Loved it"
+        itemRatings: items.filter((it) => itemRatings[it.menuItemId]).map((it) => ({ ...it, rating: itemRatings[it.menuItemId] })),
+      })
       // the parent closes the pop-up on success
     } catch (err) {
-      setError(err?.message || 'Could not submit your review. Please try again.')
+      setError(err?.message || 'Could not submit your ratings. Please try again.')
       setBusy(false)
     }
   }
 
   return (
     <div className="os-rv-overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="os-rv-modal" role="dialog" aria-modal="true" aria-labelledby="os-rv-title">
-        <h2 id="os-rv-title" className="os-rv-modal__title">{isEdit ? 'Edit Review' : 'Write a Review'}</h2>
-        <div className="os-rv-modal__top">
-          <span className="os-rv-photo" aria-hidden="true" />
-          <div className="os-rv-modal__who">
-            {/* [CHANGE] edit mode uses the same wording as the Edit Review pop-up in Profile */}
-            <h3>{isEdit ? vendorName : `How was ${vendorName}?`}</h3>
-            <p>{isEdit ? 'Update your rating or comment.' : `Order ${orderCode} is ready to rate.`}</p>
+      <div className="os-rv-modal os-rx ri-rx" role="dialog" aria-modal="true" aria-labelledby="os-rx-title">
+        {/* [CHANGE] header is now "Rate {store name}" */}
+        <header className="os-rx__head">
+          <h2 id="os-rx-title">Rate {vendorName}</h2>
+          <p>{isEdit ? 'Update your rating or comment.' : `Order ${orderCode}`}</p>
+        </header>
+
+        {/* scrollable body: question + stars, then each food item */}
+        <div className="os-rx__body">
+          <section className="os-rx__store ri-rx__store">
+            {/* [CHANGE] the store photo + "Rate {store}" block was replaced by just this question */}
+            <p className="os-rx__q">How was the meal and experience?</p>
+            <div className="os-rx__stars"><StarPicker value={storeRating} onChange={setStoreRating} size={40} label="Store rating" /> {/* [CHANGE] bigger stars (was 34) */}</div>
+            <p className="os-rx__word ri-rx__word" aria-live="polite">{storeRating ? RATE_WORDS[storeRating - 1] : ''}</p>
+            {/* [CHANGE] tick on selected tags so state is not shown by colour alone */}
+            <div className="os-rx__chips ri-rx__chips" role="group" aria-label="Quick feedback">
+              {QUICK_TAGS.map((t) => (
+                <button key={t} type="button" aria-pressed={tags.includes(t)} className={`os-rx__chip ri-rx__chip ${tags.includes(t) ? 'is-on' : ''}`} onClick={() => toggleTag(t)}>{tags.includes(t) && <span aria-hidden="true">✓ </span>}{t}</button>
+              ))}
+            </div>
+          </section>
+
+          {items.length > 0 && (
+            <>
+            {/* [CHANGE] NEW: heading so it is clear each item can be rated separately */}
+            <p className="ri-rx__section">Rate each item</p>
+            <ul className="os-rx__items">
+              {items.map((it) => (
+                <li key={it.menuItemId} className="os-rx__item">
+                  {it.image ? <img className="os-rx__photo os-rx__photo--sm" src={it.image} alt="" /> : <span className="os-rx__photo os-rx__photo--sm" aria-hidden="true" />}
+                  {/* [CHANGE] food item is clickable again: opens RateItemModal to rate & leave a comment on that item */}
+                  <button
+                    type="button"
+                    className="os-rx__name os-rx__item-link ri-rx__item-link"
+                    aria-expanded={activeItem?.menuItemId === it.menuItemId}
+                    onClick={() => setActiveItem(it)}
+                  >
+                    <span>{it.name}</span>
+                    <span className="os-rx__qty">×{it.qty}</span>
+                    <span className="os-rx__item-hint ri-rx__item-hint">{itemComments[it.menuItemId] ? 'Edit comment' : 'Add a comment'}</span>
+                    {/* [CHANGE] NEW: the comment you wrote for this item is shown here */}
+                    {itemComments[it.menuItemId] && <span className="ri-rx__item-comment">{itemComments[it.menuItemId]}</span>}
+                  </button>
+                  <StarPicker value={itemRatings[it.menuItemId] || 0} onChange={(n) => setItemRatings((r) => ({ ...r, [it.menuItemId]: n }))} size={22} label={`${it.name} rating`} />
+                </li>
+              ))}
+            </ul>
+            </>
+          )}
+
+          {/* [CHANGE] the comment box now scrolls with the body; only the buttons below are sticky */}
+          <div className="ri-rx__comment">
+            {/* [CHANGE] visible label "Anything else?" + clearer placeholder (was "Any additional thoughts? (optional)") */}
+            <label className="ri-rx__label" htmlFor="os-rx-comment">Anything else? <span>(optional)</span></label>
+            <textarea id="os-rx-comment" rows={3} value={text} onChange={(e) => setText(e.target.value)} maxLength={200} placeholder="Tell other students what stood out…" />
           </div>
         </div>
 
-        <form className="os-rv-form" onSubmit={submit}>
-          <span className="os-rv-stars" role="radiogroup" aria-label={`${rating} out of 5 stars`}>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <button key={n} type="button" role="radio" aria-checked={n === rating}
-                aria-label={`${n} star${n > 1 ? 's' : ''}`} onClick={() => setRating(n)}>
-                {/* same icon names as the Profile reviews tab: star = outline, starFilled = filled */}
-                <Icon name={n <= rating ? 'starFilled' : 'star'} size={20} />
-              </button>
-            ))}
-          </span>
-          <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)}
-            placeholder="How was the food and pickup? (optional)" maxLength={280} />
+        {/* footer: error + buttons (the only sticky part) */}
+        <footer className="os-rx__foot ri-rx__foot">
           {error && <p className="order-review__error" role="alert">{error}</p>}
-          <div className="os-rv-actions">
-            <button type="submit" className="os-rv-btn os-rv-btn--primary" disabled={!rating || busy}>
-              {busy ? 'Saving…' : 'Save Review'}
-            </button>
+          {/* [CHANGE] Cancel first, main action last; labels are now Cancel / Submit review / Save changes */}
+          <div className="os-rx__actions ri-rx__actions">
             <button type="button" className="os-rv-btn os-rv-btn--ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button type="button" className="os-rv-btn os-rv-btn--primary" onClick={submit} disabled={!storeRating || busy}>{busy ? 'Saving…' : isEdit ? 'Save changes' : 'Submit review'}</button>
           </div>
-        </form>
+        </footer>
       </div>
+
+      {/* [CHANGE] NEW: single food item rating + comment pop-up */}
+      {activeItem && (
+        <RateItemModal
+          open={Boolean(activeItem)}
+          onClose={() => setActiveItem(null)}
+          item={{ id: activeItem.menuItemId, name: activeItem.name }}
+          vendorName={vendorName}
+          initialRating={itemRatings[activeItem.menuItemId] || activeItem.rating || 0}
+          initialText={itemComments[activeItem.menuItemId] || ''} // [CHANGE] NEW: reopen with the comment already written
+          onSubmit={async ({ rating, text: itemComment }) => {
+            await onRateItem?.(activeItem, { rating, text: itemComment })   // throws a friendly Error if saving fails (RateItemModal shows it)
+            setItemComments((c) => ({ ...c, [activeItem.menuItemId]: itemComment })) // [CHANGE] NEW: show it under the item
+            setItemRatings((r) => ({ ...r, [activeItem.menuItemId]: rating }))
+            setActiveItem(null)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -511,6 +610,8 @@ export default function OrderStatus() {
   const [order, setOrder] = useState(null)
   const [loading, setLoading] = useState(true)
   const [showReview, setShowReview] = useState(false) // [CHANGE] now controls the review pop-up
+  const { user } = useAuth()                              // [ADD] signed-in student (for saving item ratings)
+  const [ratedItems, setRatedItems] = useState([]) // [CHANGE] this student's existing item ratings: [{ id, menu_item_id, rating }] (one per item)
   // [CHANGE] replaces `reviewed`: this order's saved review ({ id, rating, text }) or null.
   // While it is set, the button reads "Edit review" instead of "Leave a review".
   const [review, setReview] = useState(null)
@@ -578,6 +679,20 @@ export default function OrderStatus() {
       .then(({ data }) => { if (active) setReview(data ?? null) })
     return () => { active = false }
   }, [orderUuid, orderStatus])
+
+  // [ADD] load which food items of this vendor the student has already rated, so they are not offered again
+  const vendorIdForItems = order?.vendorId
+  useEffect(() => {
+    if (!user?.id || !vendorIdForItems || orderStatus !== 'completed') return
+    let active = true
+    supabase
+      .from('item_reviews')
+      .select('id, menu_item_id, rating, text') // [CHANGE] + text so saved item comments show in the pop-up
+      .eq('student_id', user.id)
+      .eq('vendor_id', vendorIdForItems)
+      .then(({ data }) => { if (active) setRatedItems(data ?? []) })
+    return () => { active = false }
+  }, [user?.id, vendorIdForItems, orderStatus])
 
   // Student cancel: the reason comes from CancelDialog (no more window.prompt).
   // POST the transition through the order service, then refresh the order from
@@ -692,21 +807,89 @@ export default function OrderStatus() {
   // [CHANGE] If a review already exists it is UPDATED (rating + text only); otherwise a new one is
   // inserted. The client sends ONLY these four fields on insert; student_id/author_name/ordered_summary
   // are filled by the DB trigger.
-  const submitReview = async ({ rating, text }) => {
+  const submitReview = async ({ rating, text, itemRatings = [] }) => {
     if (review) {
       const { error } = await supabase.from('reviews').update({ rating, text }).eq('id', review.id)
       if (error) throw error
       setReview({ ...review, rating, text })
+    } else {
+      const { data, error } = await supabase
+        .from('reviews')
+        .insert({ vendor_id: order.vendorId, order_id: order.uuid, rating, text })
+        .select('id')
+        .single()
+      if (error) throw error
+      setReview({ id: data.id, rating, text })
+    }
+
+    // [CHANGE] food item ratings: items that already had a rating are UPDATED when their stars changed,
+    // items that had none are INSERTED into item_reviews
+    const existing = itemRatings.filter((i) => i.reviewId)
+    const fresh = itemRatings.filter((i) => !i.reviewId)
+    for (const i of existing) {
+      if (i.rating === i.oldRating) continue   // unchanged, nothing to save
+      const { error: upErr } = await supabase.from('item_reviews').update({ rating: i.rating }).eq('id', i.reviewId)
+      if (upErr) throw new Error('Your review was saved, but we couldn’t update some food item ratings. Please try again.')
+      setRatedItems((l) => l.map((r) => (r.id === i.reviewId ? { ...r, rating: i.rating } : r)))
+    }
+    if (fresh.length) {
+      const { data: saved, error: itemErr } = await supabase.from('item_reviews').insert(
+        fresh.map((i) => ({
+          menu_item_id: i.menuItemId,
+          vendor_id: order.vendorId,
+          order_id: order.uuid,
+          student_id: user.id,
+          author_name: user.full_name || 'Student',
+          ordered_summary: i.name,
+          rating: i.rating,
+        })),
+      ).select('id, menu_item_id, rating')
+      if (itemErr) throw new Error('Your store review was saved, but we couldn’t save the food item ratings. Please try again.')
+      setRatedItems((l) => [...l, ...(saved ?? [])])   // remember them so they show with their stars next time
+    }
+  }
+
+  // [CHANGE] NEW: save the rating + comment of ONE food item (from RateItemModal).
+  // Updates the item's existing row in item_reviews, or inserts one if the student never rated it.
+  const rateSingleItem = async (item, { rating, text }) => {
+    const done = ratedItems.find((r) => String(r.menu_item_id) === String(item.menuItemId))
+    const rowId = item.reviewId || done?.id
+    if (rowId) {
+      const { error: upErr } = await supabase.from('item_reviews').update({ rating, text }).eq('id', rowId)
+      if (upErr) throw new Error('We couldn’t save your rating. Please try again.')
+      setRatedItems((l) => l.map((r) => (r.id === rowId ? { ...r, rating, text } : r)))
       return
     }
-    const { data, error } = await supabase
-      .from('reviews')
-      .insert({ vendor_id: order.vendorId, order_id: order.uuid, rating, text })
-      .select('id')
-      .single()
-    if (error) throw error
-    setReview({ id: data.id, rating, text })
+    const { data: saved, error: insErr } = await supabase.from('item_reviews').insert({
+      menu_item_id: item.menuItemId,
+      vendor_id: order.vendorId,
+      order_id: order.uuid,
+      student_id: user.id,
+      author_name: user.full_name || 'Student',
+      ordered_summary: item.name,
+      rating,
+      text,
+    }).select('id, menu_item_id, rating, text').single()
+    if (insErr) throw new Error('We couldn’t save your rating. Please try again.')
+    setRatedItems((l) => [...l, saved])
   }
+
+  // [CHANGE] ALL food items of this order, for both "Leave a review" and "Edit review".
+  // Each order line is matched to the vendor's menu by name to get its id and photo
+  // (assumes vendor menu items look like { id, name, image }; adjust if yours differ).
+  // Items the student already rated come with their row id (reviewId); their stars (rating) are only filled in when editing.
+  const menuList = menuOf(vendor)
+  const dialogItems = (order.lines ?? [])
+    .map((l) => {
+      const m = menuList.find((x) => sameName(x.name, l.name))
+      // no match = no menu id to save the rating under; check the console to see which item it was
+      if (!m) { console.warn(`Rate pop-up: no menu item matches "${l.name}"`); return null }
+      const done = ratedItems.find((r) => String(r.menu_item_id) === String(m.id))
+      // "Leave a review" (no review yet) starts with EMPTY stars; "Edit review" fills in the stars already given.
+      // reviewId/oldRating are kept either way, so a new rating for an item rated before updates it instead of failing.
+      return { menuItemId: String(m.id), name: l.name, qty: l.qty, image: m.image || undefined, rating: review ? done?.rating : undefined, reviewId: done?.id, oldRating: done?.rating, text: done?.text }  // [CHANGE] + saved item comment
+    })
+    .filter(Boolean)
 
   // Contact Vendor now opens a pop-up (shows the number, or a "no number yet" message)
   const handleContact = () => setShowContact(true)
@@ -951,7 +1134,7 @@ export default function OrderStatus() {
                     <button
                       type="button"
                       className="order-btn order-btn--outline"
-                      onClick={() => setShowReview(true)}
+                      onClick={() => setShowReview(true)}   // [CHANGE] both "Leave a review" and "Edit review" open the same Rate pop-up
                     >
                       {review ? 'Edit review' : 'Leave a review'}
                     </button>
@@ -968,17 +1151,20 @@ export default function OrderStatus() {
       </div>
 
       {/* [CHANGE] NEW: "Write a Review" pop-up (same as the Reviews tab in Profile) */}
+      {/* [CHANGE] "Leave a review" and "Edit review" open the same Rate pop-up (Edit is pre-filled with the saved review) */}
       {showReview && (
-        <ReviewDialog
+        <ExperienceDialog
           vendorName={vendorName}
           orderCode={order.id}
-          initial={review} // [CHANGE] pre-fills the pop-up when editing
+          items={dialogItems}
+          initial={review}
+          onRateItem={rateSingleItem} // [CHANGE] NEW: wires the per-item comment pop-up
           onClose={() => setShowReview(false)}
           onSubmit={async (data) => {
             const wasEdit = !!review
             await submitReview(data)
             setShowReview(false)
-            // [CHANGE] open the thank-you pop-up after saving
+            // open the thank-you pop-up after saving
             setThanks(wasEdit
               ? { title: 'Review updated', text: 'Your changes have been saved.' }
               : { title: 'Thank you!', text: 'Thanks for your review. It helps other students pick where to eat.' })

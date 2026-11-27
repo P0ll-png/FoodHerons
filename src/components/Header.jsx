@@ -12,7 +12,6 @@ export default function Header() {
   const navigate = useNavigate()
 
   const profilePath = user?.role === 'admin' ? '/admin' : user?.role === 'vendor' ? '/dashboard' : '/profile'
-  // One icon button for everyone: log in (guests), dashboard (vendors), admin panel (admins), profile (students)
   const iconTo = !user ? '/login' : profilePath
   const iconLabel = !user ? 'Log in or sign up' : user.role === 'vendor' ? 'Vendor Dashboard' : user.role === 'admin' ? 'Admin' : 'My profile'
 

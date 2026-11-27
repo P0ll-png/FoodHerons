@@ -1438,3 +1438,413 @@
   .admin .admin-filter .chip:active, .admin .admin-iconbtn:hover, .admin .admin-iconbtn:active,
   .admin .admin-avatar:hover, .admin .admin-avatar:active { transform: none; }
 }
+
+/* ═════════════════════════════════════════════════════════════════════════
+   [ADD] Analytics tab (store ranking + store page)
+   Everything is prefixed `an-` and scoped under `.admin`. Nothing above was changed,
+   except that the old Orders-only rules (.admin-table--orders, .admin-orders__*) are no
+   longer used by the JSX (left in place, harmless).
+   ═════════════════════════════════════════════════════════════════════════ */
+
+.admin .an {
+  --an-tint: rgba(225, 71, 59, 0.08);
+  --an-line: rgba(225, 71, 59, 0.28);
+  --an-gold: var(--yellow, #f5b301);
+  --an-up-bg: #e3f6ea;
+  --an-up: #1f7a3d;
+  --an-down-bg: var(--orange-soft);
+  --an-down: var(--danger, #c0392b);
+}
+[data-theme='dark'] .admin .an {
+  --an-up-bg: rgba(60, 190, 110, 0.18);
+  --an-up: #7fe0a4;
+}
+.admin .an-muted { color: var(--text-muted); }
+.admin .an-small { font-size: var(--fs-xs); }
+.admin .an-star { color: var(--an-gold); flex: none; }
+
+/* Toolbar: filters + Export */
+.admin .an-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.admin .an-filters {
+  display: flex;
+  flex-wrap: wrap; /* wraps instead of scrolling so open menus are never clipped */
+  align-items: center;
+  gap: 10px;
+}
+
+/* Icon filter button + dropdown */
+.admin .an-menu { position: relative; }
+.admin .an-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.admin .an-filter svg:first-child { color: var(--orange-dark); }
+.admin .an-filter:hover,
+.admin .an-filter.is-open { border-color: var(--orange); }
+.admin .an-filter:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+.admin .an-filter.is-open svg:last-child { transform: rotate(180deg); }
+.admin .an-menu__list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 100%;
+  width: max-content;
+  max-width: 260px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--bg-elevated, #fff);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+}
+.admin .an-menu__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.admin .an-menu__item:hover { background: var(--orange-soft); }
+.admin .an-menu__item.is-selected { color: var(--orange-dark); font-weight: 800; }
+.admin .an-menu__item:focus-visible { outline: 2px solid var(--orange); outline-offset: -2px; }
+
+.admin .an-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-elevated, #fff);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+.admin .an-export:hover { border-color: var(--orange); }
+.admin .an-export:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+
+/* Stat cards: reuse .admin-stats / .admin-stat; only the delta line + mobile grid are new */
+.admin .an-delta { display: inline-flex; align-items: center; gap: 4px; }
+.admin .an-kpis { margin-bottom: 20px; }
+
+/* Ranking table */
+.admin .an-table {
+  min-width: 760px;
+  border: 1px solid var(--an-line);
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+.admin .an-table__head,
+.admin .an-row {
+  display: grid;
+  grid-template-columns: 44px minmax(180px, 2.2fr) 110px 80px minmax(150px, 1.6fr) 100px 24px;
+  gap: 12px;
+  align-items: center;
+  padding: 0 24px;
+}
+.admin .an-table__head {
+  min-height: 44px;
+  background: var(--orange-soft);
+  color: var(--text-muted);
+  font-size: var(--fs-in);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.admin .an-table__list { margin: 0; padding: 0; list-style: none; }
+.admin .an-row {
+  width: 100%;
+  min-height: 68px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.admin .an-row:hover { background: var(--an-tint); }
+.admin .an-row:focus-visible { outline: 3px solid var(--orange); outline-offset: -3px; }
+.admin .an-row__rank { color: var(--admin-red); font-weight: 800; }
+.admin .an-row__store { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.admin .an-row__text { display: flex; flex-direction: column; min-width: 0; }
+.admin .an-row__text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin .an-row__text small { color: var(--text-muted); font-size: var(--fs-xs); }
+.admin .an-row__rating { display: inline-flex; align-items: center; gap: 4px; }
+.admin .an-row__sales { display: flex; flex-direction: column; gap: 6px; }
+.admin .an-row__go { color: var(--text-faint); display: grid; place-items: center; }
+.admin .an-row:hover .an-row__go { color: var(--orange-dark); }
+
+.admin .an-avatar,
+.admin .an-hero__logo {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--an-tint);
+  color: var(--admin-red);
+  font-size: var(--fs-xs);
+  font-weight: 800;
+}
+
+/* Horizontal bar (sales / share / rating distribution) */
+.admin .an-bar {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--an-tint);
+  overflow: hidden;
+}
+.admin .an-bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--admin-red);
+}
+.admin .an-bar__fill--gold { background: var(--an-gold); }
+
+/* Trend pills */
+.admin .an-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: var(--fs-in);
+  font-weight: 800;
+}
+.admin .an-trend--up { background: var(--an-up-bg); color: var(--an-up); }
+.admin .an-trend--down { background: var(--an-down-bg); color: var(--an-down); }
+.admin .an-trend--flat { background: var(--chip-bg); color: var(--text-muted); }
+
+/* Store page */
+.admin .an-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 12px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+.admin .an-back:hover { text-decoration: underline; }
+.admin .an-back:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; border-radius: 6px; }
+
+.admin .an-card {
+  padding: 18px 20px;
+  border: 1px solid var(--an-line);
+  border-radius: 22px;
+  background: var(--bg-elevated);
+}
+.admin .an-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.admin .an-card__head h3 { margin: 0; font-size: var(--fs-sm); font-weight: 800; }
+
+.admin .an-hero { background: var(--an-tint); margin-bottom: 16px; }
+.admin .an-hero__top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.admin .an-hero__logo { width: 64px; height: 64px; border-radius: 16px; background: var(--bg-elevated); font-size: var(--fs-sm); }
+.admin .an-hero__id { flex: 1 1 220px; min-width: 0; }
+.admin .an-hero__name { margin: 0; font-size: 1.5rem; font-weight: 800; }
+.admin .an-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.admin .an-badge {
+  padding: 2px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  font-size: var(--fs-in);
+  font-weight: 700;
+}
+.admin .an-badge--open { border-color: transparent; background: #fde68a; color: #7a4b00; }
+.admin .an-hero__rating { display: flex; align-items: center; gap: 4px; margin: 8px 0 0; color: var(--text-muted); font-size: var(--fs-sm); }
+.admin .an-hero__tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin .an-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 40px;
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--an-line);
+}
+.admin .an-facts dt { color: var(--text-muted); font-size: var(--fs-in); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
+.admin .an-facts dd { margin: 2px 0 0; font-size: var(--fs-sm); font-weight: 700; }
+
+.admin .an-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; align-items: start; }
+.admin .an-side { display: flex; flex-direction: column; gap: 16px; }
+
+/* Top products */
+.admin .an-products { min-width: 560px; }
+.admin .an-products__head,
+.admin .an-products__row {
+  display: grid;
+  grid-template-columns: 28px minmax(130px, 2fr) 110px 56px 84px minmax(90px, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 10px 8px;
+  font-size: var(--fs-xs);
+}
+.admin .an-products__head { color: var(--text-muted); font-size: var(--fs-in); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; background: var(--orange-soft); border-radius: 10px; }
+.admin .an-products__list { margin: 0; padding: 0; list-style: none; }
+.admin .an-products__row { border-top: 1px solid var(--border); }
+.admin .an-products__row.is-best { background: var(--an-tint); }
+.admin .an-products__rank { color: var(--admin-red); font-weight: 800; }
+.admin .an-products__name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.admin .an-products__name small { flex-basis: 100%; color: var(--text-muted); }
+.admin .an-products__share { display: flex; align-items: center; gap: 8px; }
+.admin .an-products__share .an-bar { flex: 1; }
+.admin .an-best { padding: 1px 8px; border-radius: 999px; background: #fde68a; color: #7a4b00; font-size: 0.6rem; font-weight: 800; }
+.admin .an-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-in);
+  font-weight: 700;
+}
+.admin .an-pill--btn { color: var(--admin-red); cursor: pointer; }
+.admin .an-pill--btn:hover { border-color: var(--orange); }
+.admin .an-pill--btn:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+
+/* Sales by day */
+.admin .an-days { display: flex; align-items: flex-end; gap: 8px; height: 150px; }
+.admin .an-days__col { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.admin .an-days__val { height: 14px; color: var(--text-muted); font-size: 0.6rem; font-weight: 700; }
+.admin .an-days__bar { display: block; width: 100%; max-height: calc(100% - 36px); border-radius: 8px 8px 4px 4px; background: var(--an-line); }
+.admin .an-days__col.is-peak .an-days__bar { background: var(--admin-red); }
+.admin .an-days__col.is-peak .an-days__val { color: var(--admin-red); }
+.admin .an-days__lbl { color: var(--text-muted); font-size: 0.62rem; font-weight: 700; }
+
+/* Ratings */
+.admin .an-ratings { display: flex; align-items: center; gap: 18px; }
+.admin .an-ratings__score { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.admin .an-ratings__score strong { font-size: 2rem; line-height: 1; color: var(--admin-red); }
+.admin .an-ratings__score small { color: var(--text-muted); font-size: var(--fs-in); }
+.admin .an-stars { display: inline-flex; gap: 1px; }
+.admin .an-dist { flex: 1; display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.admin .an-dist li { display: grid; grid-template-columns: 10px 12px 1fr 18px; align-items: center; gap: 6px; font-size: var(--fs-in); color: var(--text-muted); }
+.admin .an-dist__n { text-align: right; }
+
+/* Order history */
+.admin .an-history { min-width: 640px; }
+.admin .an-history__day {
+  padding: 8px 12px;
+  background: var(--orange-soft);
+  color: var(--text-muted);
+  font-size: var(--fs-in);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.admin .an-history__row {
+  display: grid;
+  grid-template-columns: minmax(130px, 1.1fr) minmax(160px, 2fr) 90px minmax(150px, 1.2fr);
+  gap: 12px;
+  align-items: center;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+.admin .an-history__who { display: flex; flex-direction: column; }
+.admin .an-history__code { color: var(--admin-red); font-weight: 700; }
+.admin .an-history__items { display: flex; flex-direction: column; color: var(--text-muted); }
+.admin .an-history__items small { font-size: var(--fs-in); }
+.admin .an-history__total { font-weight: 700; }
+.admin .an-history__status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.admin .an-history__actions { display: inline-flex; gap: 6px; }
+.admin .an-more { display: flex; justify-content: center; padding-top: 12px; }
+
+/* Mobile */
+@media (max-width: 900px) {
+  .admin .an-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .admin .an-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin .an-toolbar { align-items: stretch; }
+  .admin .an-hero__tools { width: 100%; }
+}
+
+/* Export PDF (browser print → Save as PDF): hide the app chrome and the interactive controls */
+@media print {
+  .admin .admin-top,
+  .admin .an-toolbar,
+  .admin .an-hero__tools,
+  .admin .an-back,
+  .admin .an-more,
+  .admin .an-pill--btn,
+  .admin .an-row__go,
+  .admin .admin-banner { display: none !important; }
+  .admin .an-card, .admin .an-table { break-inside: avoid; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin .an-filter, .admin .an-row { transition: none; }
+}
+
+/* [ADD] Reviews tab filters (icon dropdowns reuse the .an-filter styles above) */
+.admin .an-filters--reviews { margin-bottom: 4px; }
+.admin .an-count {
+  margin: 10px 0 12px;
+  color: var(--text-muted);
+  font-size: var(--fs-in);
+}
+/* [ADD] Reviews tab: "Store" / "Food · item" label on each review card */
+.admin-review__type {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.14);
+  white-space: nowrap;
+}

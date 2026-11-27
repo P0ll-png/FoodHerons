@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import Icon from '../components/Icon'
+import EmptyState from '../components/EmptyState'
 import { useAuth } from '../context/AuthContext'
 import { useVendors } from '../context/VendorContext'
 import { supabase } from '../lib/supabase'
@@ -12,11 +13,13 @@ import './Admin.css'
 const TABS = [
   { key: 'vendors', label: 'Vendors', icon: 'home', sub: 'Approve stores, assign owners, and edit store info.' },
   { key: 'reviews', label: 'Reviews', icon: 'star', sub: 'Moderate student reviews. Delete only, never edit.' },
+  // [CHANGE] "Orders" tab → "Analytics" 
+  //          The old subtitle about GCash verification moved into the store page's order history.
   {
-    key: 'orders',
-    label: 'Orders',
-    icon: 'cart',
-    sub: "Read-only, except GCash payment verification. Verify a submitted payment to send the order into the vendor's queue.",
+    key: 'analytics',
+    label: 'Analytics',
+    icon: 'trendUp', // [CHANGE] was 'barChart'
+    sub: 'See which stores sell best and are rated highest. Select a store to view its top products.',
   },
 ]
 
@@ -70,7 +73,6 @@ const fmtPhone = (d) => [d.slice(0, 3), d.slice(3, 6), d.slice(6, 10)].filter(Bo
 // Time input format
 const hhmm = (s) => String(s || '').slice(0, 5)
 
-// Orders per page
 const ORDERS_PAGE_SIZE = 8
 
 // Editable store fields
@@ -147,8 +149,11 @@ export default function Admin() {
   const [vendors, setVendors] = useState([])
   const [profiles, setProfiles] = useState([])
   const [reviews, setReviews] = useState([])
+  const [itemReviews, setItemReviews] = useState([])
   const [orders, setOrders] = useState([])
-
+  const [orderItems, setOrderItems] = useState([])
+  const [storeId, setStoreId] = useState(null)
+  const [reviewsPreset, setReviewsPreset] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -156,7 +161,7 @@ export default function Admin() {
   const loadAll = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true)
     setError('')
-    const [vRes, pRes, rRes, oRes] = await Promise.all([
+    const [vRes, pRes, rRes, oRes, iRes, frRes] = await Promise.all([
       supabase.from('vendors').select('*').order('name'),
       supabase.from('profiles').select('id, full_name, email').order('full_name'),
       supabase
@@ -167,6 +172,8 @@ export default function Admin() {
         .from('orders')
         .select('id, code, vendor_id, status, pickup_name, subtotal, total, placed_at, gcash_reference, payment_screenshot_path')
         .order('placed_at', { ascending: false }),
+      supabase.from('order_items').select('*'),
+      supabase.from('item_reviews').select('*').order('created_at', { ascending: false }),
     ])
     const firstErr = vRes.error || pRes.error || rRes.error || oRes.error
     if (firstErr) {
@@ -177,6 +184,10 @@ export default function Admin() {
     setProfiles(pRes.data || [])
     setReviews(rRes.data || [])
     setOrders(oRes.data || [])
+    if (iRes.error) console.warn('Admin: could not load order_items:', iRes.error.message)
+    setOrderItems(iRes.data || [])
+    if (frRes.error) console.warn('Admin: could not load item_reviews:', frRes.error.message)
+    setItemReviews(frRes.data || [])
     setLoading(false)
   }, [])
 
@@ -186,6 +197,7 @@ export default function Admin() {
 
   // Reload after an action
   const refresh = useCallback(() => loadAll(), [loadAll])
+  const refreshQuiet = useCallback(() => loadAll({ silent: true }), [loadAll])
 
   const vendorName = useCallback(
     (id) => vendors.find((v) => v.id === id)?.name ?? id,
@@ -235,7 +247,11 @@ export default function Admin() {
               role="tab"
               aria-selected={tab === x.key}
               className={`admin-nav__item${tab === x.key ? ' is-active' : ''}`}
-              onClick={() => setTab(x.key)}
+              onClick={() => {
+                setTab(x.key)
+                setStoreId(null) 
+                setReviewsPreset(null) 
+              }}
             >
               <Icon name={x.icon} size={16} />
               <span className="admin-nav__label">{x.label}</span>
@@ -271,10 +287,12 @@ export default function Admin() {
 
       {/* Page title */}
       <main className="container admin-main">
-        <div className="admin-head">
-          <h1 className="admin-head__title">{activeTab.label}</h1>
-          <p className="admin-head__sub">{activeTab.sub}</p>
-        </div>
+        {!(tab === 'analytics' && storeId) && (
+          <div className="admin-head">
+            <h1 className="admin-head__title">{activeTab.label}</h1>
+            <p className="admin-head__sub">{activeTab.sub}</p>
+          </div>
+        )}
 
         {error && (
           <p className="admin-error" role="alert">
@@ -297,15 +315,42 @@ export default function Admin() {
 
       {tab === 'reviews' && (
         <ReviewsPanel
+          key={reviewsPreset?.n ?? 'default'} 
           reviews={reviews}
+          itemReviews={itemReviews} 
+          orderItems={orderItems}
+          vendors={vendors}
           vendorName={vendorName}
-          onChanged={refresh}
+          preset={reviewsPreset} 
+          onChanged={refreshQuiet} 
           setError={setError}
         />
       )}
 
-      {tab === 'orders' && (
-        <OrdersPanel orders={orders} vendorName={vendorName} onChanged={refresh} setError={setError} />
+      {/* [REMOVE] <OrdersPanel .../> */}
+      {/* [ADD] Analytics panel */}
+      {tab === 'analytics' && (
+        <AnalyticsPanel
+          vendors={vendors}
+          orders={orders}
+          reviews={reviews}
+          itemReviews={itemReviews}
+          orderItems={orderItems}
+          categories={categories}
+          locationAreas={locationAreas}
+          categoryName={categoryName}
+          storeId={storeId}
+          onOpenStore={setStoreId}
+          onBack={() => setStoreId(null)}
+          // [CHANGE] "See reviews" now carries the store + period it was clicked from
+          onSeeReviews={(vendorId, periodKey) => {
+            setReviewsPreset({ storeId: vendorId, periodKey, n: Date.now() })
+            setStoreId(null)
+            setTab('reviews')
+          }}
+          onChanged={refreshQuiet}
+          setError={setError}
+        />
       )}
       </main>
     </div>
@@ -365,7 +410,7 @@ function VendorsPanel({ vendors, profiles, categories, locationAreas, categoryNa
   const pendingCount = countBy('pending')
 
   if (!vendors.length) {
-    return <p className="admin-state">No vendors yet.</p>
+    return <EmptyState icon="store" title="No vendors yet" text="Stores that sign up will appear here for approval." />
   }
 
   return (
@@ -461,7 +506,7 @@ function VendorsPanel({ vendors, profiles, categories, locationAreas, categoryNa
         </div>
         </div>
       ) : (
-        <p className="admin-state admin-empty">No vendors with this status.</p>
+        <EmptyState compact icon="store" title="No vendors with this status" text="Pick another status to see more stores." />
       )}
     </>
   )
@@ -969,39 +1014,113 @@ function VendorRow({
   )
 }
 
-// Reviews tab
-function ReviewsPanel({ reviews, vendorName, onChanged, setError }) {
+// [CHANGE] Reviews tab — rewritten toolbar:
+//   [REMOVE] the text search box and the All / Low ratings / High ratings chips
+//   [ADD]    icon filters: Rating, Store, Period, Sort (+ "Clear filters" and a "Showing X of Y" count)
+//   [ADD]    `preset` — when "See reviews" is clicked on a store page, this tab opens already filtered
+//            to that store and to the same period the store page was showing.
+// [CHANGE] Rating dropdown is now only: All ratings, Highest (4–5 stars), Lowest (1–2 stars)
+const REVIEW_RATING_OPTIONS = [
+  { value: 'all', label: 'All ratings' },
+  { value: 'high', label: 'Highest' },
+  { value: 'low', label: 'Lowest' },
+]
+// [ADD] Type filter: store reviews and food reviews (each with its comment)
+const REVIEW_TYPE_OPTIONS = [
+  { value: 'all', label: 'All reviews' },
+  { value: 'store', label: 'Store reviews' },
+  { value: 'food', label: 'Food reviews' },
+]
+// Food-review columns are read with fallbacks so a small naming difference in the database doesn't hide a comment.
+const FOOD_TEXT_KEYS = ['text'] // item_reviews.text (max 200 chars)
+const FOOD_NAME_KEYS = ['author_name'] // item_reviews.author_name
+const firstString = (r, keys) => {
+  for (const k of keys) if (typeof r[k] === 'string' && r[k].trim()) return r[k].trim()
+  return ''
+}
+const REVIEW_SORT_OPTIONS = [
+  { value: 'newest', label: 'Newest first' },
+  { value: 'oldest', label: 'Oldest first' },
+  { value: 'highest', label: 'Highest rating' },
+  { value: 'lowest', label: 'Lowest rating' },
+]
+
+function ReviewsPanel({ reviews, itemReviews = [], orderItems = [], vendors, vendorName, preset, onChanged, setError }) {
   const [busyId, setBusyId] = useState(null)
-  const [ratingFilter, setRatingFilter] = useState('all')
-  const [query, setQuery] = useState('')
+  const [ratingF, setRatingF] = useState('all')
+  const [storeF, setStoreF] = useState(preset?.storeId ?? 'all')
+  const [periodF, setPeriodF] = useState(preset?.periodKey ?? 'all')
+  const [sortF, setSortF] = useState('newest')
+  const [typeF, setTypeF] = useState('all')
   const [confirmReview, setConfirmReview] = useState(null)
 
-  // Rating filters
-  const REVIEW_FILTERS = [
-    { key: 'all', label: 'All', test: () => true },
-    { key: 'low', label: 'Low ratings', test: (r) => r.rating <= 2 },
-    { key: 'high', label: 'High ratings', test: (r) => r.rating >= 4 },
-  ]
+  // [ADD] One list of store reviews + food reviews. Food reviews show the food name and the student's comment.
+  const itemName = useMemo(() => {
+    const m = new Map()
+    orderItems.map(normalizeItem).forEach((it) => it.itemId != null && m.set(`${it.vendorId}:${it.itemId}`, it.name))
+    return m
+  }, [orderItems])
+  const allReviews = useMemo(() => {
+    const store = reviews.map((r) => ({ ...r, kind: 'store', key: `store-${r.id}` }))
+    const food = itemReviews.map((r) => ({
+      ...r,
+      kind: 'food',
+      key: `food-${r.id}`,
+      author_name: firstString(r, FOOD_NAME_KEYS) || 'Student',
+      text: firstString(r, FOOD_TEXT_KEYS), // food review: only its own comment
+      item: itemName.get(`${r.vendor_id}:${r.menu_item_id}`) || r.ordered_summary || 'Food item',
+    }))
+    return [...store, ...food]
+  }, [reviews, itemReviews, itemName])
+
+  const storeOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All stores' },
+      ...[...vendors]
+        .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+        .map((v) => ({ value: v.id, label: v.name })),
+    ],
+    [vendors],
+  )
 
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const test = REVIEW_FILTERS.find((f) => f.key === ratingFilter).test
-    return reviews.filter(
+    const win = periodWindow(periodF) // same date windows as the Analytics page
+    const list = allReviews.filter(
       (r) =>
-        test(r) &&
-        (!q || [r.author_name, r.text, r.ordered_summary].some((s) => String(s || '').toLowerCase().includes(q))),
+        (typeF === 'all' || r.kind === typeF) &&
+        (ratingF === 'all' || (ratingF === 'high' ? Number(r.rating) >= 4 : Number(r.rating) <= 2)) &&
+        (storeF === 'all' || r.vendor_id === storeF) &&
+        inWindow(r.created_at, win.from, win.to),
     )
-  }, [reviews, ratingFilter, query])
+    const time = (r) => new Date(r.created_at).getTime() || 0
+    const sorters = {
+      newest: (a, b) => time(b) - time(a),
+      oldest: (a, b) => time(a) - time(b),
+      highest: (a, b) => b.rating - a.rating || time(b) - time(a),
+      lowest: (a, b) => a.rating - b.rating || time(b) - time(a),
+    }
+    return list.sort(sorters[sortF])
+  }, [allReviews, typeF, ratingF, storeF, periodF, sortF])
 
-  if (!reviews.length) {
-    return <p className="admin-state">No reviews to moderate.</p>
+  const filtersActive = typeF !== 'all' || ratingF !== 'all' || storeF !== 'all' || periodF !== 'all' || sortF !== 'newest'
+  const clearFilters = () => {
+    setTypeF('all')
+    setRatingF('all')
+    setStoreF('all')
+    setPeriodF('all')
+    setSortF('newest')
+  }
+
+  if (!allReviews.length) {
+    return <EmptyState icon="star" title="No reviews to moderate" text="Store and food reviews from students will appear here." />
   }
 
   // Delete review
-  const remove = async (id) => {
+  const remove = async (r) => {
+    const id = r.key
     setBusyId(id)
     setError('')
-    const { error } = await supabase.from('reviews').delete().eq('id', id)
+    const { error } = await supabase.from(r.kind === 'food' ? 'item_reviews' : 'reviews').delete().eq('id', r.id)
     if (error) {
       console.error('Admin review delete failed:', error)
       setError(error.message || 'Delete failed.')
@@ -1013,132 +1132,700 @@ function ReviewsPanel({ reviews, vendorName, onChanged, setError }) {
   }
 
   return (
-    <>
-      <div className="admin-toolbar">
-        <div className="admin-filter" role="group" aria-label="Filter reviews by rating">
-          {REVIEW_FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              className={`chip${ratingFilter === f.key ? ' chip--active' : ''}`}
-              onClick={() => setRatingFilter(f.key)}
-              aria-pressed={ratingFilter === f.key}
-            >
-              {f.label} <span className="admin-filter__count">{reviews.filter(f.test).length}</span>
-            </button>
-          ))}
-        </div>
-        <label className="admin-search">
-          <Icon name="search" size={16} />
-          <span className="visually-hidden">Search reviews</span>
-          <input
-            className="admin-search__input"
-            type="search"
-            placeholder="Search author or review text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
+    <div className="an">
+      {/* [ADD] Icon filters (no text labels, no search) */}
+      <div className="an-filters an-filters--reviews" role="group" aria-label="Review filters">
+        <FilterMenu icon="star" label="Review type" options={REVIEW_TYPE_OPTIONS} value={typeF} onChange={setTypeF} />
+        <FilterMenu icon="star" label="Rating" options={REVIEW_RATING_OPTIONS} value={ratingF} onChange={setRatingF} />
+        <FilterMenu icon="store" label="Store" options={storeOptions} value={storeF} onChange={setStoreF} />
+        <FilterMenu icon="calendar" label="Period" options={PERIOD_OPTIONS} value={periodF} onChange={setPeriodF} />
+        <FilterMenu icon="sort" label="Sort" options={REVIEW_SORT_OPTIONS} value={sortF} onChange={setSortF} />
+        <button type="button" className="admin-link-btn" onClick={clearFilters} disabled={!filtersActive}>
+          Clear filters
+        </button>
       </div>
 
-      {!shown.length && <p className="admin-state admin-empty">No reviews match this filter.</p>}
-    {/* Review cards */}
-    <ul className="admin-list">
-      {shown.map((r) => (
-        <li key={r.id} className="admin-review card">
-          <div className="admin-review__main">
-            <div className="admin-review__head">
-              <strong className="admin-review__vendor">{vendorName(r.vendor_id)}</strong>
-              <span className="admin-review__rating">
-                <Icon name="starSolid" size={14} /> {r.rating}
-              </span>
-              <span className="admin-review__date">{fmtShort(r.created_at)}</span>
-            </div>
-            <p className="admin-review__author">{r.author_name}</p>
-            {r.ordered_summary && <p className="admin-review__ordered">Ordered: {r.ordered_summary}</p>}
-            {r.text && <p className="admin-review__text">{r.text}</p>}
-          </div>
-          <button
-            type="button"
-            className="btn btn--ghost admin-btn-sm admin-danger"
-            onClick={() => setConfirmReview(r)}
-            disabled={busyId === r.id}
-          >
-            {busyId === r.id ? 'Deleting…' : 'Delete'}
-          </button>
-        </li>
-      ))}
-    </ul>
+      <p className="an-count">
+        Showing {shown.length} of {allReviews.length} {allReviews.length === 1 ? 'review' : 'reviews'}
+      </p>
 
-    {/* Delete confirm */}
-    {confirmReview && (
-      <ConfirmModal
-        title={`Delete ${confirmReview.author_name}'s review?`}
-        text={`This review of ${vendorName(confirmReview.vendor_id)} is removed for everyone. This cannot be undone.`}
-        tone="danger"
-        confirmLabel="Delete review"
-        onClose={() => setConfirmReview(null)}
-        onConfirm={() => {
-          const id = confirmReview.id
-          setConfirmReview(null)
-          remove(id)
-        }}
-      />
-    )}
-    </>
+      {!shown.length && (
+        <EmptyState compact icon="star" title="No reviews match these filters" text="Try another store, period or review type."
+          action={filtersActive ? { label: 'Clear filters', onClick: clearFilters } : undefined} />
+      )}
+      {/* Review cards (unchanged) */}
+      <ul className="admin-list">
+        {shown.map((r) => (
+          <li key={r.key} className="admin-review card">
+            <div className="admin-review__main">
+              <div className="admin-review__head">
+                <strong className="admin-review__vendor">{vendorName(r.vendor_id)}</strong>
+                <span className="admin-review__type">{r.kind === 'food' ? `Food · ${r.item}` : 'Store'}</span>
+                <span className="admin-review__rating">
+                  <Icon name="starSolid" size={14} /> {r.rating}
+                </span>
+                <span className="admin-review__date">{fmtShort(r.created_at)}</span>
+              </div>
+              <p className="admin-review__author">{r.author_name}</p>
+              {r.ordered_summary && <p className="admin-review__ordered">Ordered: {r.ordered_summary}</p>}
+              {r.text && <p className="admin-review__text">{r.text}</p>}
+            </div>
+            <button
+              type="button"
+              className="btn btn--ghost admin-btn-sm admin-danger"
+              onClick={() => setConfirmReview(r)}
+              disabled={busyId === r.key}
+            >
+              {busyId === r.key ? 'Deleting…' : 'Delete'}
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {/* Delete confirm (unchanged) */}
+      {confirmReview && (
+        <ConfirmModal
+          title={`Delete ${confirmReview.author_name}'s review?`}
+          text={`This review of ${vendorName(confirmReview.vendor_id)} is removed for everyone. This cannot be undone.`}
+          tone="danger"
+          confirmLabel="Delete review"
+          onClose={() => setConfirmReview(null)}
+          onConfirm={() => {
+            const target = confirmReview
+            setConfirmReview(null)
+            remove(target)
+          }}
+        />
+      )}
+    </div>
   )
 }
 
-// Orders tab
-function OrdersPanel({ orders, vendorName, onChanged, setError }) {
-  const [busyId, setBusyId] = useState(null)
+// ═════════════════════════════════════════════════════════════════════════════
+// [REMOVE] OrdersPanel — the old "Orders" tab (global orders table, its filters and pager).
+//          Nothing is lost: the GCash verify / reject flow now lives inside the store page
+//          (Analytics → click a store → "Order history"), and a banner on the Analytics list
+//          tells you when payments are waiting.
+// [ADD]    Analytics tab: ranked store list (Top 3 / 5 / 10) + a page for each store.
+// ═════════════════════════════════════════════════════════════════════════════
 
-  const [statusF, setStatusF] = useState('all')
-  const [vendorF, setVendorF] = useState('all')
-  const [rangeF, setRangeF] = useState('all')
-  const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
+// [ADD] Analytics settings
+const TOP_OPTIONS = [3, 5, 10]
+const DEFAULT_TOP = 5
+const DEFAULT_PERIOD = 'month'
+// [CHANGE] Period options are now: Today, This week, This month, This year, All time
+//          (removed "Last 7 days" and "Last 30 days"). Weeks start on Monday.
+const PERIOD_OPTIONS = [
+  { value: 'today', label: 'Today' },
+  { value: 'week', label: 'This week' },
+  { value: 'month', label: 'This month' },
+  { value: 'year', label: 'This year' },
+  { value: 'all', label: 'All time' },
+]
+const DAY_MS = 864e5
+const BEST_SELLERS_SHOWN = 5 // [ADD] foods listed on each store page
+// [ADD] Food ranking = mix of units sold and food rating (weights add up to 1). Ratings are smoothed toward the
+//       average so one 5★ can't beat a proven seller; it takes ~BEST_FOOD_PRIOR ratings for a food's own average to count.
+const BEST_FOOD_UNITS_WEIGHT = 0.6
+const BEST_FOOD_RATING_WEIGHT = 0.4
+const BEST_FOOD_PRIOR = 3
+// [CHANGE] Store ranking = weighted mix of UNITS SOLD and store rating (weights add up to 1; tweak freely).
+//       Ratings are "smoothed" toward the average so a store with 1–2 reviews can't jump the list:
+//       it takes about RANK_PRIOR_REVIEWS reviews before a store's own average counts for most.
+const RANK_UNITS_WEIGHT = 0.6
+const RANK_RATING_WEIGHT = 0.4
+const RANK_PRIOR_REVIEWS = 5
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const ORDER_STATUS_OPTIONS = [
+  { value: 'all', label: 'All' },
+  { value: 'payment_submitted', label: 'Needs verification' },
+  { value: 'pending', label: 'Pending' },
+  { value: 'preparing', label: 'Preparing' },
+  { value: 'ready', label: 'Ready' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'cancelled', label: 'Cancelled' },
+]
+
+// [ADD] Whole-peso format for analytics numbers (₱14,820)
+const PESO0 = (n) => '₱' + Math.round(Number(n || 0)).toLocaleString('en-PH')
+// [ADD] 3500 → "3.5k" (bar labels)
+const compactNum = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(Math.round(n)))
+// [ADD] Group an array into { [key]: [rows] }
+const groupBy = (arr, key) =>
+  arr.reduce((m, x) => {
+    ;(m[x[key]] ||= []).push(x)
+    return m
+  }, {})
+
+// [ADD] ASSUMPTION — order line items come from an `order_items` table. Edit the column names
+//       here if yours differ (this is the only place that knows about them).
+// [ADD] Only ratings of 1-5 count (a missing/0 rating used to drag averages down).
+const validRating = (r) => { const n = Number(r); return Number.isFinite(n) && n >= 1 && n <= 5 }
+const normalizeItem = (it) => {
+  const qty = Number(it.quantity ?? it.qty ?? 1)
+  const price = Number(it.unit_price ?? it.price ?? 0)
+  return {
+    orderId: it.order_id,
+    itemId: it.menu_item_id ?? null, // links an order line to its food reviews (item_reviews.menu_item_id)
+    vendorId: it.vendor_id ?? null, // menu item ids are only unique per store (menu_items PK = vendor_id + id)
+    name: it.name ?? 'Item',
+    category: it.category ?? it.product_category ?? '',
+    qty,
+    lineTotal: Number(it.line_total ?? qty * price),
+  }
+}
+
+// [ADD] Date window for a period + the equally long window just before it (for "vs previous period").
+//       "This month" compares against the same elapsed time last month, so the trend is fair.
+function periodWindow(key) {
+  const now = new Date()
+  const nowMs = now.getTime()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  let from = null
+  let prevFrom = null
+  if (key === 'today') {
+    from = startOfToday
+    prevFrom = from - DAY_MS
+  } else if (key === 'week') {
+    // [ADD] this week (Mon → now) vs the same stretch of last week
+    const sinceMonday = (now.getDay() + 6) % 7
+    from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday).getTime()
+    prevFrom = new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday - 7).getTime()
+  } else if (key === 'year') {
+    // [ADD] this year (Jan 1 → now) vs the same stretch of last year
+    from = new Date(now.getFullYear(), 0, 1).getTime()
+    prevFrom = new Date(now.getFullYear() - 1, 0, 1).getTime()
+  } else if (key === 'month') {
+    from = new Date(now.getFullYear(), now.getMonth(), 1).getTime()
+    prevFrom = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime()
+  }
+  if (from === null) return { from: null, to: null, prevFrom: null, prevTo: null } // all time: no comparison
+  return { from, to: null, prevFrom, prevTo: prevFrom + (nowMs - from) }
+}
+
+const inWindow = (iso, from, to) => {
+  if (!iso) return false
+  const t = new Date(iso).getTime()
+  if (Number.isNaN(t)) return false
+  return (from == null || t >= from) && (to == null || t < to)
+}
+
+const pctChange = (cur, prev) => (prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null)
+
+
+function summarize(orders, reviews, from, to, itemsByOrder = null) {
+  const done = orders.filter((o) => o.status === 'completed' && inWindow(o.placed_at, from, to))
+  const cancelled = orders.filter((o) => o.status === 'cancelled' && inWindow(o.placed_at, from, to))
+  const rv = reviews.filter((r) => validRating(r.rating) && inWindow(r.created_at, from, to))
+  const sales = done.reduce((s, o) => s + Number(o.total || 0), 0)
+  // [ADD] units sold = total quantity of food on completed orders (falls back to the order count if no line items exist)
+  const units = itemsByOrder
+    ? done.reduce((s, o) => s + (itemsByOrder[o.id] || []).reduce((n, it) => n + it.qty, 0), 0)
+    : done.length
+  return {
+    sales,
+    units,
+    orders: done.length,
+    ratingCount: rv.length,
+    ratingAvg: rv.length ? rv.reduce((s, r) => s + Number(r.rating), 0) / rv.length : null,
+    completion: done.length + cancelled.length ? done.length / (done.length + cancelled.length) : null,
+  }
+}
+
+
+function FilterMenu({ icon, label, options, value, onChange }) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef(null)
+  const current = options.find((o) => o.value === value) ?? options[0]
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e) => {
+      if (!wrapRef.current?.contains(e.target)) setOpen(false)
+    }
+    const onKey = (e) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', onDoc)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="an-menu" ref={wrapRef}>
+      <button
+        type="button"
+        className={`an-filter${open ? ' is-open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${label}: ${current.label}`}
+        title={label}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name={icon} size={16} />
+        <span className="an-filter__value">{current.label}</span>
+        <Icon name="chevronDown" size={14} />
+      </button>
+      {open && (
+        <ul className="an-menu__list" role="listbox" aria-label={label}>
+          {options.map((o) => (
+            <li key={o.value} role="option" aria-selected={o.value === value}>
+              <button
+                type="button"
+                className={`an-menu__item${o.value === value ? ' is-selected' : ''}`}
+                onClick={() => {
+                  onChange(o.value)
+                  setOpen(false)
+                }}
+              >
+                <span>{o.label}</span>
+                {o.value === value && <Icon name="check" size={14} />}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// [ADD] Green / red trend pill. value = % change, null = nothing to compare.
+function TrendPill({ value }) {
+  if (value === null || value === undefined) return <span className="an-trend an-trend--flat">—</span>
+  if (value === 0) return <span className="an-trend an-trend--flat">0%</span>
+  const up = value > 0
+  return (
+    <span className={`an-trend an-trend--${up ? 'up' : 'down'}`}>
+      <Icon name={up ? 'caretUp' : 'caretDown'} size={10} />
+      {Math.abs(value)}%
+    </span>
+  )
+}
+
+// [ADD] "▲ 12% vs previous period" line under a stat card
+function Delta({ value, unit = '%' }) {
+  if (value === null || value === undefined) return <span className="admin-stat__sub">No previous data to compare</span>
+  const up = value >= 0
+  return (
+    <span className="admin-stat__sub an-delta">
+      <Icon name={up ? 'caretUp' : 'caretDown'} size={10} /> {Math.abs(value)}
+      {unit} vs previous period
+    </span>
+  )
+}
+
+// [ADD] Analytics tab. Owns the filters (Top N / period / category) so the store page can reuse them.
+function AnalyticsPanel({
+  vendors,
+  orders,
+  reviews,
+  itemReviews = [],
+  orderItems,
+  categories,
+  locationAreas,
+  categoryName,
+  storeId,
+  onOpenStore,
+  onBack,
+  onSeeReviews,
+  onChanged,
+  setError,
+}) {
+  const [topN, setTopN] = useState(DEFAULT_TOP)
+  const [periodKey, setPeriodKey] = useState(DEFAULT_PERIOD)
+  const [categoryKey, setCategoryKey] = useState('all')
+  const [openStatus, setOpenStatus] = useState('all') // status filter the store page starts with
+
+  const win = useMemo(() => periodWindow(periodKey), [periodKey, orders, reviews])
+  const hasPrev = win.prevFrom !== null
+
+  const approved = useMemo(() => vendors.filter((v) => (v.approval_status || 'pending') === 'approved'), [vendors])
+  const stores = useMemo(
+    () => approved.filter((v) => categoryKey === 'all' || v.category === categoryKey),
+    [approved, categoryKey],
+  )
+  const ordersByVendor = useMemo(() => groupBy(orders, 'vendor_id'), [orders])
+  // [ADD] order lines by order id, so each store's units sold can be counted
+  const itemsByOrder = useMemo(
+    () => (orderItems.length ? groupBy(orderItems.map(normalizeItem), 'orderId') : null),
+    [orderItems],
+  )
+  const reviewsByVendor = useMemo(() => groupBy(reviews, 'vendor_id'), [reviews])
+
+  // [CHANGE] Ranked by a score built from BOTH sales and ratings (was: sales first, rating only as tie-break)
+  const ranked = useMemo(() => {
+    const rows = stores.map((v) => {
+      const o = ordersByVendor[v.id] || []
+      const r = reviewsByVendor[v.id] || []
+      const cur = summarize(o, r, win.from, win.to, itemsByOrder)
+      const prev = hasPrev ? summarize(o, r, win.prevFrom, win.prevTo, itemsByOrder) : null
+      return { vendor: v, ...cur, prev, trend: prev ? pctChange(cur.units, prev.units) : null }
+    })
+    const topUnits = Math.max(1, ...rows.map((r) => r.units))
+    const reviewTotal = rows.reduce((s, r) => s + r.ratingCount, 0)
+    const meanRating = reviewTotal ? rows.reduce((s, r) => s + (r.ratingAvg ?? 0) * r.ratingCount, 0) / reviewTotal : 3.5
+    return rows
+      .map((r) => {
+        const n = r.ratingCount
+        const smoothed =
+          (n / (n + RANK_PRIOR_REVIEWS)) * (r.ratingAvg ?? meanRating) + (RANK_PRIOR_REVIEWS / (n + RANK_PRIOR_REVIEWS)) * meanRating
+        const score = RANK_UNITS_WEIGHT * (r.units / topUnits) + RANK_RATING_WEIGHT * (smoothed / 5)
+        return { ...r, score }
+      })
+      .sort((a, b) => b.score - a.score || b.units - a.units || b.sales - a.sales || String(a.vendor.name).localeCompare(String(b.vendor.name)))
+      .map((row, i) => ({ ...row, rank: i + 1 }))
+  }, [stores, ordersByVendor, reviewsByVendor, itemsByOrder, win, hasPrev])
+
+  // Summary cards cover ALL stores in the category filter (not just the top N shown)
+  const totals = useMemo(() => {
+    const sales = ranked.reduce((s, r) => s + r.sales, 0)
+    const ord = ranked.reduce((s, r) => s + r.orders, 0)
+    const ratingCount = ranked.reduce((s, r) => s + r.ratingCount, 0)
+    const ratingSum = ranked.reduce((s, r) => s + (r.ratingAvg ?? 0) * r.ratingCount, 0)
+    const prevSales = hasPrev ? ranked.reduce((s, r) => s + r.prev.sales, 0) : null
+    const prevOrders = hasPrev ? ranked.reduce((s, r) => s + r.prev.orders, 0) : null
+    return {
+      sales,
+      orders: ord,
+      ratingCount,
+      ratingAvg: ratingCount ? ratingSum / ratingCount : null,
+      active: ranked.filter((r) => r.orders > 0).length,
+      salesTrend: hasPrev ? pctChange(sales, prevSales) : null,
+      ordersTrend: hasPrev ? pctChange(ord, prevOrders) : null,
+    }
+  }, [ranked, hasPrev])
+
+  const topRows = ranked.slice(0, topN)
+  const maxSales = Math.max(1, ...topRows.map((r) => r.sales))
+
+  const filtersActive = topN !== DEFAULT_TOP || periodKey !== DEFAULT_PERIOD || categoryKey !== 'all'
+  const clearFilters = () => {
+    setTopN(DEFAULT_TOP)
+    setPeriodKey(DEFAULT_PERIOD)
+    setCategoryKey('all')
+  }
+
+  const topOptions = TOP_OPTIONS.map((n) => ({ value: n, label: `Top ${n}` }))
+  const categoryOptions = [
+    { value: 'all', label: 'All categories' },
+    ...categories.map((c) => ({ value: c.id, label: c.name })),
+  ]
+
+  const locationName = (v) => locationAreas?.find((a) => a.id === v.location_area)?.name ?? v.location_area
+
+  // Payments waiting for the admin (these used to be handled in the Orders tab)
+  const approvedIds = useMemo(() => new Set(approved.map((v) => v.id)), [approved])
+  const pendingPayments = useMemo(
+    () => orders.filter((o) => o.status === 'payment_submitted' && approvedIds.has(o.vendor_id)),
+    [orders, approvedIds],
+  )
+  const openPending = () => {
+    const oldest = pendingPayments[pendingPayments.length - 1] // orders are newest-first
+    if (!oldest) return
+    setCategoryKey('all')
+    setPeriodKey('all') // make sure the waiting order is inside the window
+    setOpenStatus('payment_submitted')
+    onOpenStore(oldest.vendor_id)
+  }
+  const openStore = (id) => {
+    setOpenStatus('all')
+    onOpenStore(id)
+  }
+
+  // Store page
+  const selected = storeId ? ranked.find((r) => r.vendor.id === storeId) : null
+  if (selected) {
+    return (
+      <StoreDetail
+        key={selected.vendor.id}
+        row={selected}
+        totalStores={ranked.length}
+        orders={ordersByVendor[selected.vendor.id] || []}
+        reviews={reviewsByVendor[selected.vendor.id] || []}
+        itemReviews={itemReviews.filter((r) => r.vendor_id === selected.vendor.id)}
+        orderItems={orderItems}
+        periodKey={periodKey}
+        setPeriodKey={setPeriodKey}
+        win={win}
+        categoryName={categoryName}
+        locationName={locationName(selected.vendor)}
+        initialStatus={openStatus}
+        onBack={onBack}
+        onSeeReviews={onSeeReviews}
+        onChanged={onChanged}
+        setError={setError}
+      />
+    )
+  }
+
+  if (!approved.length) {
+    return <EmptyState icon="store" title="No approved stores yet" text="Analytics appear once a store is approved and receives orders." />
+  }
+
+  return (
+    <div className="an">
+      {/* Filters: icon + value, no text labels */}
+      <div className="an-toolbar">
+        <div className="an-filters" role="group" aria-label="Analytics filters">
+          <FilterMenu icon="trophy" label="Show" options={topOptions} value={topN} onChange={setTopN} />
+          <FilterMenu icon="calendar" label="Period" options={PERIOD_OPTIONS} value={periodKey} onChange={setPeriodKey} />
+          <FilterMenu icon="tag" label="Category" options={categoryOptions} value={categoryKey} onChange={setCategoryKey} />
+          <button type="button" className="admin-link-btn" onClick={clearFilters} disabled={!filtersActive}>
+            Clear filters
+          </button>
+        </div>
+        {/* Export uses the browser's print dialog → "Save as PDF" (print CSS hides the app chrome) */}
+        <button type="button" className="an-export" onClick={() => window.print()}>
+          <Icon name="download" size={14} /> Export PDF
+        </button>
+      </div>
+
+      {pendingPayments.length > 0 && (
+        <div className="admin-banner" role="status">
+          <span>
+            <strong>{pendingPayments.length}</strong> GCash {pendingPayments.length === 1 ? 'payment is' : 'payments are'} waiting for verification.
+          </span>
+          <button type="button" className="admin-link-btn" onClick={openPending}>
+            Review now
+          </button>
+        </div>
+      )}
+
+      {/* Summary cards */}
+      <div className="admin-stats an-kpis">
+        <div className="admin-stat admin-stat--featured">
+          <span className="admin-stat__label">Total sales</span>
+          <span className="admin-stat__value">{PESO0(totals.sales)}</span>
+          <Delta value={totals.salesTrend} />
+        </div>
+        <div className="admin-stat">
+          <span className="admin-stat__label">Orders</span>
+          <span className="admin-stat__value">{totals.orders.toLocaleString('en-PH')}</span>
+          <Delta value={totals.ordersTrend} />
+        </div>
+        <div className="admin-stat">
+          <span className="admin-stat__label">Average rating</span>
+          <span className="admin-stat__value">{totals.ratingAvg === null ? '—' : totals.ratingAvg.toFixed(1)}</span>
+          <span className="admin-stat__sub">From {totals.ratingCount} {totals.ratingCount === 1 ? 'rating' : 'ratings'}</span>
+        </div>
+        <div className="admin-stat">
+          <span className="admin-stat__label">Active stores</span>
+          <span className="admin-stat__value">{totals.active}</span>
+          <span className="admin-stat__sub">with orders</span>
+        </div>
+      </div>
+
+      <div className="admin-orders__meta">
+        <span>
+          Showing top {topRows.length} of {ranked.length} {ranked.length === 1 ? 'store' : 'stores'}
+        </span>
+        <span>Ranked by units sold and ratings</span>
+      </div>
+
+      {/* Ranked stores — every row opens that store's page */}
+      {topRows.length ? (
+        <div className="admin-scroll">
+          <div className="an-table">
+            <div className="an-table__head" aria-hidden="true">
+              <span>#</span>
+              <span>Store</span>
+              <span>Rating</span>
+              <span>Units sold</span>
+              <span>Sales</span>
+              <span>Trend (units)</span>
+              <span />
+            </div>
+            <ul className="an-table__list" aria-label="Store ranking">
+              {topRows.map((r) => (
+                <li key={r.vendor.id}>
+                  <button
+                    type="button"
+                    className="an-row"
+                    onClick={() => openStore(r.vendor.id)}
+                    aria-label={`View analytics for ${r.vendor.name}`}
+                  >
+                    <span className="an-row__rank">{r.rank}</span>
+                    <span className="an-row__store">
+                      <span className="an-avatar" aria-hidden="true">{initials(r.vendor.name)}</span>
+                      <span className="an-row__text">
+                        <strong>{r.vendor.name}</strong>
+                        <small>
+                          {categoryName(r.vendor.category)}
+                          {locationName(r.vendor) ? ` · ${locationName(r.vendor)}` : ''}
+                        </small>
+                      </span>
+                    </span>
+                    <span className="an-row__rating">
+                      {r.ratingAvg === null ? (
+                        <span className="an-muted">—</span>
+                      ) : (
+                        <>
+                          <Icon name="starSolid" size={13} className="an-star" />
+                          <strong>{r.ratingAvg.toFixed(1)}</strong>
+                          <span className="an-muted">({r.ratingCount})</span>
+                        </>
+                      )}
+                    </span>
+                    <span className="an-row__orders" title={`${r.orders} completed ${r.orders === 1 ? 'order' : 'orders'}`}>{r.units}</span>
+                    <span className="an-row__sales">
+                      <strong>{PESO0(r.sales)}</strong>
+                      <span className="an-bar">
+                        <span className="an-bar__fill" style={{ width: `${(r.sales / maxSales) * 100}%` }} />
+                      </span>
+                    </span>
+                    <span className="an-row__trend"><TrendPill value={r.trend} /></span>
+                    <span className="an-row__go"><Icon name="chevronRight" size={16} /></span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : (
+        <EmptyState compact icon="store" title="No approved stores in this category" text="Choose another category to see more stores." />
+      )}
+    </div>
+  )
+}
+
+// [ADD] One store's page. Uses the same Top N + period as the list, so "Top 3" stays "Top 3" here.
+function StoreDetail({
+  row,
+  totalStores,
+  orders,
+  reviews,
+  itemReviews = [],
+  orderItems,
+  periodKey,
+  setPeriodKey,
+  win,
+  categoryName,
+  locationName,
+  initialStatus,
+  onBack,
+  onSeeReviews,
+  onChanged,
+  setError,
+}) {
+  const vendor = row.vendor
+  const [statusF, setStatusF] = useState(initialStatus)
+  const [foodTop, setFoodTop] = useState(BEST_SELLERS_SHOWN) // [ADD] how many foods to list: Top 3 / 5 / 10
+  const [visible, setVisible] = useState(ORDERS_PAGE_SIZE)
+  const [busyId, setBusyId] = useState(null)
   const [dialog, setDialog] = useState(null)
   const [payReason, setPayReason] = useState(PAYMENT_REJECT_REASONS[0])
 
-  // Vendor filter options
-  const vendorIds = useMemo(() => [...new Set(orders.map((o) => o.vendor_id))], [orders])
-
-  // Apply filters
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const now = new Date()
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-    const since =
-      rangeF === 'today' ? startOfToday : rangeF === '7d' ? new Date(now - 7 * 864e5) : rangeF === '30d' ? new Date(now - 30 * 864e5) : null
-    return orders.filter((o) => {
-      if (statusF !== 'all' && o.status !== statusF) return false
-      if (vendorF !== 'all' && o.vendor_id !== vendorF) return false
-      if (since && new Date(o.placed_at) < since) return false
-      if (!q) return true
-      return [o.code, o.pickup_name, o.gcash_reference].some((s) => String(s || '').toLowerCase().includes(q))
+  const open = isOpenNow(vendor.hours_open, vendor.hours_close)
+  const itemsByOrder = useMemo(() => groupBy(orderItems.map(normalizeItem), 'orderId'), [orderItems])
+  const inPeriod = useMemo(() => orders.filter((o) => inWindow(o.placed_at, win.from, win.to)), [orders, win])
+  const completed = useMemo(() => inPeriod.filter((o) => o.status === 'completed'), [inPeriod])
+  const revs = useMemo(() => reviews.filter((r) => validRating(r.rating) && inWindow(r.created_at, win.from, win.to)), [reviews, win])
+  // [ADD] food ratings in the period, keyed by lower-case food name (id -> name comes from the order lines)
+  const foodRatings = useMemo(() => {
+    // keyed by menu_item_id (this store's reviews only), so a renamed or duplicate-named food is still matched correctly
+    const byId = new Map()
+    itemReviews.forEach((r) => {
+      if (!validRating(r.rating) || !inWindow(r.created_at, win.from, win.to)) return
+      const key = String(r.menu_item_id)
+      const e = byId.get(key) || { sum: 0, count: 0 }
+      e.sum += Number(r.rating)
+      e.count += 1
+      byId.set(key, e)
     })
-  }, [orders, statusF, vendorF, rangeF, query])
+    return byId
+  }, [itemReviews, win])
 
-  // Paging
-  const pageCount = Math.max(1, Math.ceil(filtered.length / ORDERS_PAGE_SIZE))
-  const safePage = Math.min(page, pageCount)
-  const rows = filtered.slice((safePage - 1) * ORDERS_PAGE_SIZE, safePage * ORDERS_PAGE_SIZE)
-  const onFilter = (setter) => (e) => {
-    setter(e.target.value)
-    setPage(1)
-  }
-  // Clear filters
-  const filtersActive = statusF !== 'all' || vendorF !== 'all' || rangeF !== 'all' || query !== ''
-  const clearFilters = () => {
-    setStatusF('all'); setVendorF('all'); setRangeF('all'); setQuery(''); setPage(1)
+  // Products: units + revenue from completed orders.
+  // [CHANGE] Ratings = the food's own reviews (item_reviews); only if it has none, fall back to matching store
+  // reviews by "ordered_summary". Ranked by sales AND ratings (BEST_FOOD_* weights below).
+  const products = useMemo(() => {
+    const map = new Map()
+    completed.forEach((o) =>
+      (itemsByOrder[o.id] || []).forEach((it) => {
+        const key = it.itemId != null ? String(it.itemId) : `name:${it.name}`
+        const p = map.get(key) || { key, id: it.itemId, name: it.name, category: it.category, sold: 0, revenue: 0 }
+        p.sold += it.qty
+        p.revenue += it.lineTotal // qty x unit_price paid on the order
+        map.set(key, p)
+      }),
+    )
+    const list = [...map.values()]
+    const totalRev = list.reduce((s, p) => s + p.revenue, 0)
+    const rated = list.map((p) => {
+      // Only this food's own reviews count. A store review covers a whole order, so it is not a rating of one food.
+      const food = p.id != null ? foodRatings.get(String(p.id)) : null
+      return { ...p, ratingCount: food ? food.count : 0, ratingAvg: food ? food.sum / food.count : null }
+    })
+    const topSold = Math.max(1, ...rated.map((p) => p.sold))
+    const ratingTotal = rated.reduce((s, p) => s + p.ratingCount, 0)
+    const meanRating = ratingTotal ? rated.reduce((s, p) => s + (p.ratingAvg ?? 0) * p.ratingCount, 0) / ratingTotal : 3.5
+    return rated
+      .map((p) => {
+        const n = p.ratingCount
+        const smoothed = (n / (n + BEST_FOOD_PRIOR)) * (p.ratingAvg ?? meanRating) + (BEST_FOOD_PRIOR / (n + BEST_FOOD_PRIOR)) * meanRating
+        return {
+          ...p,
+          share: totalRev ? Math.round((p.revenue / totalRev) * 100) : 0,
+          score: BEST_FOOD_UNITS_WEIGHT * (p.sold / topSold) + BEST_FOOD_RATING_WEIGHT * (smoothed / 5),
+        }
+      })
+      // [CHANGE] best sellers = score from units sold AND food ratings (ties → units, then revenue)
+      .sort((a, b) => b.score - a.score || b.sold - a.sold || b.revenue - a.revenue)
+  }, [completed, itemsByOrder, foodRatings])
+  // [CHANGE] every store page shows its top 5 best-selling foods, whatever Top N the list uses
+  const topProducts = products.slice(0, foodTop)
+  const maxShare = Math.max(1, ...topProducts.map((p) => p.share))
+
+  // Sales by weekday (Mon → Sun)
+  const byDay = useMemo(() => {
+    const days = Array(7).fill(0)
+    completed.forEach((o) => {
+      days[(new Date(o.placed_at).getDay() + 6) % 7] += Number(o.total || 0)
+    })
+    return days
+  }, [completed])
+  const maxDay = Math.max(...byDay)
+  const peakIdx = maxDay > 0 ? byDay.indexOf(maxDay) : -1
+
+  // Ratings 5★ → 1★
+  const dist = [5, 4, 3, 2, 1].map((n) => ({ n, count: revs.filter((r) => Math.round(Number(r.rating)) === n).length }))
+  const maxDist = Math.max(1, ...dist.map((d) => d.count))
+
+  // Stat cards
+  const ordersTrend = row.prev ? pctChange(row.orders, row.prev.orders) : null
+  const completionPct = row.completion === null ? null : Math.round(row.completion * 100)
+  const completionDelta =
+    row.prev && row.prev.completion !== null && row.completion !== null
+      ? Math.round((row.completion - row.prev.completion) * 100)
+      : null
+
+  // Order history (newest first, grouped by day)
+  const history = useMemo(() => inPeriod.filter((o) => statusF === 'all' || o.status === statusF), [inPeriod, statusF])
+  const shownOrders = history.slice(0, visible)
+  const groups = useMemo(() => {
+    const todayKey = new Date().toDateString()
+    const out = []
+    shownOrders.forEach((o) => {
+      const d = new Date(o.placed_at)
+      const key = d.toDateString()
+      let g = out[out.length - 1]
+      if (!g || g.key !== key) {
+        const label = d.toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric' })
+        g = { key, label: key === todayKey ? `Today · ${label}` : label, rows: [] }
+        out.push(g)
+      }
+      g.rows.push(o)
+    })
+    return out
+  }, [shownOrders])
+  const orderSummary = (o) => {
+    const its = itemsByOrder[o.id] || []
+    return its.length ? its.map((it) => `${it.qty}x ${it.name}`).join(', ') : '—'
   }
 
-  if (!orders.length) {
-    return <p className="admin-state">No orders yet.</p>
-  }
-
-  // Order action wrapper
+  // GCash verify / reject (moved here from the removed OrdersPanel — same logic)
   const run = async (uuid, fn) => {
     setBusyId(uuid)
     setError('')
@@ -1156,14 +1843,8 @@ function OrdersPanel({ orders, vendorName, onChanged, setError }) {
       setBusyId(null)
     }
   }
-
-  // Verify / reject payment
   const verify = (uuid) => run(uuid, () => transitionOrder(uuid, { to: 'pending' }))
-
-  const reject = (uuid, reason) =>
-    run(uuid, () => transitionOrder(uuid, { to: 'awaiting_payment', reason }))
-
-  // Open payment proof
+  const reject = (uuid, reason) => run(uuid, () => transitionOrder(uuid, { to: 'awaiting_payment', reason }))
   const openVerify = async (o) => {
     const path = o.payment_screenshot_path
     setDialog({ kind: 'verify', order: o, url: null, loading: !!path })
@@ -1175,184 +1856,274 @@ function OrdersPanel({ orders, vendorName, onChanged, setError }) {
   }
 
   return (
-    <div className="admin-orders">
+    <div className="an an-detail">
+      <button type="button" className="an-back" onClick={onBack}>
+        <Icon name="back" size={14} /> Analytics
+      </button>
 
-      {/* Filters */}
-      <div className="admin-orders__filters">
-        <label className="admin-search">
-          <Icon name="search" size={16} />
-          <span className="visually-hidden">Search orders</span>
-          <input
-            className="admin-search__input"
-            type="search"
-            placeholder="Search code, name or GCash ref"
-            value={query}
-            onChange={onFilter(setQuery)}
-          />
-        </label>
-        <select
-          className="select admin-filter-select"
-          aria-label="Status"
-          value={statusF}
-          onChange={onFilter(setStatusF)}
-        >
-          <option value="all">All statuses</option>
-          <option value="payment_submitted">Needs verification</option>
-          <option value="pending">Pending</option>
-          <option value="preparing">Preparing</option>
-          <option value="ready">Ready</option>
-          <option value="completed">Completed</option>
-          <option value="cancelled">Cancelled</option>
-        </select>
-        <select
-          className="select admin-filter-select"
-          aria-label="Vendor"
-          value={vendorF}
-          onChange={onFilter(setVendorF)}
-        >
-          <option value="all">All vendors</option>
-          {vendorIds.map((id) => (
-            <option key={id} value={id}>
-              {vendorName(id)}
-            </option>
-          ))}
-        </select>
-        <select
-          className="select admin-filter-select"
-          aria-label="Date range"
-          value={rangeF}
-          onChange={onFilter(setRangeF)}
-        >
-          <option value="all">All time</option>
-          <option value="today">Today</option>
-          <option value="7d">Last 7 days</option>
-          <option value="30d">Last 30 days</option>
-        </select>
-        <button
-          type="button"
-          className="admin-link-btn"
-          onClick={clearFilters}
-          disabled={!filtersActive}
-        >
-          Clear filters
-        </button>
-      </div>
-      {/* Result count + sort */}
-      <div className="admin-orders__meta">
-        <span>
-          Showing {rows.length} of {filtered.length} orders
-        </span>
-        <span>Sorted by Placed, newest first</span>
-      </div>
-
-      <div className="admin-scroll">
-      {/* Orders table */}
-      <div className="admin-table admin-table--orders" role="table" aria-label="All orders">
-        <div className="admin-table__head" role="row">
-          <span role="columnheader">Code</span>
-          <span role="columnheader">Vendor</span>
-          <span role="columnheader">Pickup</span>
-          <span role="columnheader">Status</span>
-          <span role="columnheader">Total</span>
-          <span role="columnheader" className="admin-table__sorted" aria-sort="descending">Placed ↓</span>
-          <span role="columnheader">Payment</span>
-        </div>
-        {!rows.length && <p className="admin-state admin-empty">No orders match these filters.</p>}
-        {rows.map((o) => {
-          const busy = busyId === o.id
-          const isSubmitted = o.status === 'payment_submitted'
-          return (
-            <div className="admin-table__row" role="row" key={o.id}>
-              <span role="cell" data-label="Code" className="admin-table__code">
-                {o.code}
-              </span>
-              <span role="cell" data-label="Vendor">
-                {vendorName(o.vendor_id)}
-              </span>
-              <span role="cell" data-label="Pickup">
-                {o.pickup_name}
-              </span>
-              <span role="cell" data-label="Status">
-                <span className={`admin-status admin-status--${o.status}`}>{statusLabel(o.status)}</span>
-              </span>
-              <span role="cell" data-label="Total">
-                <AdminPeso value={o.total} />
-              </span>
-              <span role="cell" data-label="Placed">
-                {fmtDate(o.placed_at)}
-              </span>
-              <span role="cell" data-label="Payment" className="admin-orders__pay">
-                {isSubmitted ? (
-                  <>
-                    <span className="admin-orders__ref">
-                      Ref: {o.gcash_reference || '—'}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn--primary admin-btn-sm"
-                      onClick={() => openVerify(o)}
-                      disabled={busy}
-                    >
-                      Verify
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn--ghost admin-btn-sm admin-danger"
-                      onClick={() => {
-                        setPayReason(PAYMENT_REJECT_REASONS[0])
-                        setDialog({ kind: 'reject', order: o })
-                      }}
-                      disabled={busy}
-                    >
-                      Reject
-                    </button>
-                  </>
-                ) : (
-                  <span className="admin-orders__dash">—</span>
-                )}
-              </span>
+      {/* Store header */}
+      <section className="an-card an-hero">
+        <div className="an-hero__top">
+          <span className="an-hero__logo" aria-hidden="true">{initials(vendor.name)}</span>
+          <div className="an-hero__id">
+            <h2 className="an-hero__name">{vendor.name}</h2>
+            <div className="an-badges">
+              <span className={`an-badge${open ? ' an-badge--open' : ''}`}>{open ? 'Open now' : 'Closed'}</span>
+              <span className="an-badge">{categoryName(vendor.category)}</span>
+              {locationName && <span className="an-badge">{locationName}</span>}
             </div>
-          )
-        })}
-      </div>
-      </div>
+            <p className="an-hero__rating">
+              <Icon name="starSolid" size={13} className="an-star" />
+              {row.ratingAvg === null ? 'No ratings yet' : `${row.ratingAvg.toFixed(1)} · ${row.ratingCount} ${row.ratingCount === 1 ? 'review' : 'reviews'}`}
+            </p>
+          </div>
+          <div className="an-hero__tools">
+            {/* [CHANGE] Top N for foods (best sellers) has its own filter again */}
+            <FilterMenu icon="trophy" label="Best sellers" options={TOP_OPTIONS.map((n) => ({ value: n, label: `Top ${n}` }))} value={foodTop} onChange={setFoodTop} />
+            <FilterMenu icon="calendar" label="Period" options={PERIOD_OPTIONS} value={periodKey} onChange={setPeriodKey} />
+            <button type="button" className="an-export" onClick={() => window.print()}>
+              <Icon name="download" size={14} /> Export PDF
+            </button>
+          </div>
+        </div>
+        <dl className="an-facts">
+          <div>
+            <dt>Rank</dt>
+            <dd>#{row.rank} of {totalStores} stores</dd>
+          </div>
+          <div>
+            <dt>Best seller</dt>
+            <dd>{products[0]?.name ?? '—'}</dd>
+          </div>
+          <div>
+            <dt>Peak day</dt>
+            <dd>{peakIdx >= 0 ? `${DAY_NAMES[peakIdx]} · ${PESO0(maxDay)}` : '—'}</dd>
+          </div>
+        </dl>
+      </section>
 
-      {/* Pager */}
-      <div className="admin-pager">
-        <span>
-          Page {safePage} of {pageCount}
-        </span>
-        <div className="admin-pager__btns">
-          <button
-            type="button"
-            className="btn btn--ghost admin-btn-sm"
-            onClick={() => setPage(safePage - 1)}
-            disabled={safePage <= 1}
-          >
-            Previous
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost admin-btn-sm"
-            onClick={() => setPage(safePage + 1)}
-            disabled={safePage >= pageCount}
-          >
-            Next
-          </button>
+      {/* Stat cards */}
+      <div className="admin-stats an-kpis">
+        <div className="admin-stat admin-stat--featured">
+          <span className="admin-stat__label">Sales</span>
+          <span className="admin-stat__value">{PESO0(row.sales)}</span>
+          <Delta value={row.trend} />
+        </div>
+        <div className="admin-stat">
+          <span className="admin-stat__label">Orders</span>
+          <span className="admin-stat__value">{row.orders}</span>
+          <span className="admin-stat__sub">
+            {row.orders ? `Average ${PESO0(row.sales / row.orders)} per order` : 'No completed orders'}
+          </span>
+          {ordersTrend !== null && <Delta value={ordersTrend} />}
+        </div>
+        <div className="admin-stat">
+          <span className="admin-stat__label">Average rating</span>
+          <span className="admin-stat__value">{row.ratingAvg === null ? '—' : row.ratingAvg.toFixed(1)}</span>
+          <span className="admin-stat__sub">From {row.ratingCount} {row.ratingCount === 1 ? 'rating' : 'ratings'}</span>
+        </div>
+        <div className="admin-stat">
+          <span className="admin-stat__label">Completion rate</span>
+          <span className="admin-stat__value">{completionPct === null ? '—' : `${completionPct}%`}</span>
+          <Delta value={completionDelta} />
         </div>
       </div>
 
-      {/* Verify pop-up */}
+      <div className="an-grid">
+        {/* Top selling products — limited to the same Top N as the list */}
+        <section className="an-card">
+          <header className="an-card__head">
+            <h3>Best sellers</h3>
+            <span className="an-muted">Top {foodTop} · by units sold and ratings</span>
+          </header>
+          {topProducts.length ? (
+            <div className="admin-scroll">
+              <div className="an-products">
+                <div className="an-products__head" aria-hidden="true">
+                  <span>#</span><span>Product</span><span>Rating</span><span>Sold</span><span>Revenue</span><span>Sales share</span>
+                </div>
+                <ul className="an-products__list">
+                  {topProducts.map((p, i) => (
+                    <li key={p.key} className={`an-products__row${i === 0 ? ' is-best' : ''}`}>
+                      <span className="an-products__rank">{i + 1}</span>
+                      <span className="an-products__name">
+                        <strong>{p.name}</strong>
+                        {i === 0 && <span className="an-best">Best seller</span>}
+                        {p.category && <small>{p.category}</small>}
+                      </span>
+                      <span>
+                        {p.ratingAvg === null ? (
+                          <span className="an-muted an-small">No ratings yet</span>
+                        ) : (
+                          <span className="an-pill">
+                            <Icon name="starSolid" size={12} className="an-star" /> {p.ratingAvg.toFixed(1)} ({p.ratingCount})
+                          </span>
+                        )}
+                      </span>
+                      <span>{p.sold}</span>
+                      <span>{PESO0(p.revenue)}</span>
+                      <span className="an-products__share">
+                        <span className="an-bar"><span className="an-bar__fill" style={{ width: `${(p.share / maxShare) * 100}%` }} /></span>
+                        <small>{p.share}%</small>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          ) : (
+            <EmptyState compact icon="trophy" title="No best sellers yet"
+              text={orderItems.length
+                ? 'No completed orders with items in this period.'
+                : 'No order item data found. Check the order_items table and columns in normalizeItem().'} />
+          )}
+        </section>
+
+        {/* Side column: weekday chart + ratings */}
+        <div className="an-side">
+          <section className="an-card">
+            <header className="an-card__head">
+              <h3>Sales by day</h3>
+              <span className="an-muted">{peakIdx >= 0 ? `Best: ${DAY_LABELS[peakIdx]}` : ''}</span>
+            </header>
+            {maxDay <= 0 ? (
+              <EmptyState compact icon="history" title="No sales yet" text="Completed orders in this period will appear here." />
+            ) : (
+            <div className="an-days" role="img" aria-label="Sales by day of the week">
+              {byDay.map((v, i) => (
+                <div key={DAY_LABELS[i]} className={`an-days__col${i === peakIdx ? ' is-peak' : ''}`}>
+                  <span className="an-days__val">{v > 0 ? compactNum(v) : ''}</span>
+                  <span className="an-days__bar" style={{ height: `${maxDay ? Math.max(4, (v / maxDay) * 100) : 4}%` }} />
+                  <span className="an-days__lbl">{DAY_LABELS[i]}</span>
+                </div>
+              ))}
+            </div>
+            )}
+          </section>
+
+          <section className="an-card">
+            <header className="an-card__head">
+              <h3>Ratings</h3>
+              <button type="button" className="an-pill an-pill--btn" onClick={() => onSeeReviews(vendor.id, periodKey)}>
+                {/* [CHANGE] passes this store + the current period so Reviews opens on exactly these reviews */}
+                See reviews <Icon name="chevronRight" size={12} />
+              </button>
+            </header>
+            {row.ratingCount === 0 ? (
+              <EmptyState compact icon="star" title="No ratings yet" text="Student ratings for this store will show here." />
+            ) : (
+            <div className="an-ratings">
+              <div className="an-ratings__score">
+                <strong>{row.ratingAvg === null ? '—' : row.ratingAvg.toFixed(1)}</strong>
+                <span className="an-stars" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <Icon key={n} name={row.ratingAvg !== null && n <= Math.round(row.ratingAvg) ? 'starFilled' : 'star'} size={12} className="an-star" />
+                  ))}
+                </span>
+                <small>{row.ratingCount} {row.ratingCount === 1 ? 'review' : 'reviews'}</small>
+              </div>
+              <ul className="an-dist">
+                {dist.map((d) => (
+                  <li key={d.n}>
+                    <span>{d.n}</span>
+                    <Icon name="starSolid" size={10} className="an-star" />
+                    <span className="an-bar"><span className="an-bar__fill an-bar__fill--gold" style={{ width: `${(d.count / maxDist) * 100}%` }} /></span>
+                    <span className="an-dist__n">{d.count}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      {/* Order history */}
+      <section className="an-card">
+        <header className="an-card__head">
+          <div>
+            <h3>Order history</h3>
+            <span className="an-muted an-small">
+              Showing {shownOrders.length} of {history.length} {history.length === 1 ? 'order' : 'orders'}, newest first
+            </span>
+          </div>
+          <FilterMenu
+            icon="filter"
+            label="Status"
+            options={ORDER_STATUS_OPTIONS}
+            value={statusF}
+            onChange={(v) => {
+              setStatusF(v)
+              setVisible(ORDERS_PAGE_SIZE)
+            }}
+          />
+        </header>
+        {groups.length ? (
+          <div className="admin-scroll">
+            <div className="an-history">
+              {groups.map((g) => (
+                <div key={g.key}>
+                  <div className="an-history__day">{g.label}</div>
+                  {g.rows.map((o) => {
+                    const busy = busyId === o.id
+                    return (
+                      <div className="an-history__row" key={o.id}>
+                        <div className="an-history__who">
+                          <span className="an-history__code">{o.code}</span>
+                          <strong>{o.pickup_name}</strong>
+                        </div>
+                        <div className="an-history__items">
+                          {orderSummary(o)}
+                          {o.status === 'payment_submitted' && <small>GCash ref: {o.gcash_reference || '—'}</small>}
+                        </div>
+                        <div className="an-history__total"><AdminPeso value={o.total} /></div>
+                        <div className="an-history__status">
+                          <span className={`admin-status admin-status--${o.status}`}>{statusLabel(o.status)}</span>
+                          {o.status === 'payment_submitted' && (
+                            <span className="an-history__actions">
+                              <button type="button" className="btn btn--primary admin-btn-sm" onClick={() => openVerify(o)} disabled={busy}>
+                                Verify
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn--ghost admin-btn-sm admin-danger"
+                                onClick={() => {
+                                  setPayReason(PAYMENT_REJECT_REASONS[0])
+                                  setDialog({ kind: 'reject', order: o })
+                                }}
+                                disabled={busy}
+                              >
+                                Reject
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <EmptyState compact icon="history" title="No orders match this filter" text="Try another status or a longer period." />
+        )}
+        {history.length > shownOrders.length && (
+          <div className="an-more">
+            <button type="button" className="btn btn--ghost admin-btn-sm" onClick={() => setVisible((v) => v + ORDERS_PAGE_SIZE)}>
+              Show more orders
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Verify pop-up (unchanged copy from the old Orders tab) */}
       {dialog?.kind === 'verify' && (
         <ConfirmModal
           title="Verify this payment?"
           text={
-            [
-              dialog.order.code,
-              vendorName(dialog.order.vendor_id),
-              PESO(dialog.order.total),
-              `GCash ref ${dialog.order.gcash_reference || '—'}`,
-            ].join(' · ') + ". The order will go into the vendor's queue."
+            [dialog.order.code, vendor.name, PESO(dialog.order.total), `GCash ref ${dialog.order.gcash_reference || '—'}`].join(' · ') +
+            ". The order will go into the vendor's queue."
           }
           confirmLabel="Verify payment"
           onClose={() => setDialog(null)}
@@ -1363,17 +2134,11 @@ function OrdersPanel({ orders, vendorName, onChanged, setError }) {
           }}
         >
           <div className="admin-modal__proof">
-            {dialog.loading ? (
-              'Loading…'
-            ) : dialog.url ? (
-              <img src={dialog.url} alt="GCash payment screenshot" />
-            ) : (
-              'GCash screenshot placeholder'
-            )}
+            {dialog.loading ? 'Loading…' : dialog.url ? <img src={dialog.url} alt="GCash payment screenshot" /> : 'GCash screenshot placeholder'}
           </div>
         </ConfirmModal>
       )}
-      {/* Reject pop-up */}
+      {/* Reject pop-up (unchanged copy from the old Orders tab) */}
       {dialog?.kind === 'reject' && (
         <ConfirmModal
           title="Reject this payment?"

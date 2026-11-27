@@ -85,7 +85,7 @@ export default function Signup() {
       >
         <CheckInbox
           onResend={() => resendVerification(sentTo)}
-          onChangeEmail={() => setSentTo(null)}   // "Go back"
+          onChangeEmail={() => setSentTo(null)}  
         />
       </AuthLayout>
     )
@@ -100,7 +100,7 @@ export default function Signup() {
         <button type="button" role="radio" aria-checked={role === 'student'}
           className={`role-switch__btn ${role === 'student' ? 'role-switch__btn--active' : ''}`}
           onClick={() => setRole('student')}>
-          <Icon name="user" size={16} /> Student
+          <Icon name="user" size={16} /> Customer
         </button>
         <button type="button" role="radio" aria-checked={role === 'vendor'}
           className={`role-switch__btn ${role === 'vendor' ? 'role-switch__btn--active' : ''}`}

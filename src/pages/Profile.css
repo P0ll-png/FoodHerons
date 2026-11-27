@@ -1,3 +1,4 @@
+
 .pf {
   --pf-line: color-mix(in srgb, var(--red-soft) 70%, #fff);                /* pink outline on fields */
   --pf-nav-bg: color-mix(in srgb, var(--surface) 60%, transparent);
@@ -815,6 +816,12 @@
   border-color: #e36b67;
   color:var(--danger);
   box-shadow: 0 4px 8px #F4B8AC; }   /* even, round glow */
+/* [ADD] Reviews filter sitting above the Pending / Past panels: no negative margins, a little space below */
+.pf-tabs.pf-tabs--filter {
+  margin: 0 0 12px;
+  padding: 6px 4px 14px;
+}
+
 [data-theme='dark'] .pf-tab {
   background: var(--surface);
   border-color: var(--border-strong);
@@ -954,6 +961,28 @@
   justify-content: space-between;
   gap: 8px;
   align-items: center;
+}
+/* [ADD] Clickable food item title inside Past Reviews */
+.pf-review__item-link {
+  background: none;
+  border: 0;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.pf-review__item-link:hover,
+.pf-review__item-link:active,
+.pf-review__item-link[aria-expanded="true"] {
+  background-color: var(--orange-soft, #fdf1eb);
+  color: var(--orange-dark, #c4410c);
+  text-decoration: none;
 }
 .pf-review__meta {
   display: inline-flex;
@@ -1420,3 +1449,153 @@
 .pf-page .ph-empty .btn--primary {
   box-shadow: none;
 }
+
+/* [ADD] Store / Food item filter pills inside Pending and Past Reviews (reuses .pf-tabs / .pf-tab) */
+.pf-tabs + .pf-list { gap: 16px; }
+
+/* [ADD] ---------- "Rate Your Experience" pop-up (store + food items) ---------- */
+.pf-modal.pf-rx {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100%);
+  max-height: min(740px, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;           /* only the body scrolls, header and footer stay put */
+  background: var(--surface, #fff);
+}
+.pf-rx__head {
+  flex: none;
+  padding: 22px 24px 14px;
+  text-align: left;           /* [CHANGE] aligned to the left (was center) */
+  border-bottom: 1px solid var(--border-strong);
+}
+.pf-rx__head h2 { font-size: var(--fs-base); font-weight: 800; }
+.pf-rx__head p { margin-top: 2px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); }
+.pf-rx__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+/* store block: photo + title, then stars and quick tags underneath */
+.pf-rx__store {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 12px 14px;
+  padding: 16px 24px;
+}
+.pf-rx__store h3 { font-size: var(--fs-sm); font-weight: 800; }
+.pf-rx__stars { grid-column: 1 / -1; display: flex; justify-content: center; }
+.pf-rx__chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.pf-rx__chip {
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--orange-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+.pf-rx__chip.is-on { background: #F4B8AC; border-color: #e36b67; color: var(--danger); }
+
+/* one row per food item: photo | name ×qty | stars */
+.pf-rx__items { list-style: none; margin: 0; padding: 0; }
+.pf-rx__item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+  transition: background-color 0.15s ease;
+}
+.pf-rx__item:hover,
+.pf-rx__item:focus-within,
+.pf-rx__item:has(.pf-rx__item-link[aria-expanded="true"]) {
+  background-color: var(--orange-soft, #fdf1eb);
+}
+.pf-rx__item .pf-photo--thumb { width: 44px; height: 44px; border-radius: 10px; }
+.pf-rx__name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); font-weight: 700; overflow-wrap: anywhere; }
+/* [ADD] Clickable food item link inside RateExperienceModal */
+button.pf-rx__item-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+button.pf-rx__item-link:hover,
+.pf-rx__item:hover button.pf-rx__item-link,
+button.pf-rx__item-link[aria-expanded="true"] {
+  color: var(--orange-dark, #c4410c);
+  text-decoration: none;
+}
+.pf-rx__item-hint {
+  font-size: var(--fs-in);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.pf-rx__qty { padding: 1px 8px; border-radius: 999px; background: var(--orange-soft); font-size: var(--fs-in); font-weight: 700; color: var(--text-muted); }
+
+/* footer: comment + the two buttons */
+.pf-rx__foot { flex: none; padding: 14px 24px 20px; border-top: 1px solid var(--border-strong); background: var(--surface, #fff); }
+.pf-rx__foot textarea {
+  display: block;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface, #fff);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  resize: none;
+}
+.pf-rx__actions { display: flex; gap: 12px; margin-top: 14px; }
+.pf-rx__actions .pf-btn { flex: 1; min-height: 44px; }
+.pf-rx__actions .pf-btn--primary { flex: 1.5; }
+
+@media (max-width: 600px) {
+  .pf-rx__store, .pf-rx__item { padding-left: 16px; padding-right: 16px; }
+  .pf-rx__head, .pf-rx__foot { padding-left: 16px; padding-right: 16px; }
+}
+
+/* [CHANGE] question + stars (centered, like the "How was it?" pop-up) replace the old store photo/title block */
+.pf-rx__store { display: block; text-align: center; padding: 18px 24px 8px; }
+.pf-rx__q { margin: 0; font-size: var(--fs-sm); font-weight: 800; }
+.pf-rx__stars { display: flex; justify-content: center; margin-top: 10px; }
+.pf-rx__word { min-height: 1.4em; margin: 6px 0 0; font-size: var(--fs-sm); font-weight: 800; color: #A93508; }
+.pf-rx__store .pf-rx__chips { margin-top: 8px; }
+
+/* ============================================================================
+   [CHANGE] Reviews redesign (colours unchanged: only existing variables are used)
+   ============================================================================ */
+
+/* section title with a count badge */
+.pf .pf-sub--count { display: flex; align-items: center; gap: 10px; }
+.pf-count, .pf-chip {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--orange-soft);
+  color: var(--orange-dark);
+  font-size: var(--fs-in);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+/* pending rows: faint stars hint + roomier row */
+.pf-review--pending { padding: 12px 16px 12px 12px; gap: 16px; }
+.pf-review__hint { flex: none; color: var(--border-strong); letter-spacing: 2px; font-size: var(--fs-sm); }
+.pf-review--pending .pf-btn--sm { min-height: 44px; padding-left: 20px; padding-right: 20px; } /* 44px touch target */
+@media (max-width: 600px) { .pf-review__hint { display: none; } }
+
+/* past rows: stars and quick-tag chips on one line */
+.pf-review__rating { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; }
+/* [CHANGE] removed the 44px min-height on the past-review Edit button: it made the title row tall and pushed the stars away from the name */
+.pf-review:not(.pf-review--pending) .pf-review__main { gap: 0; }
+.pf-review__rating { margin-top: 4px; }

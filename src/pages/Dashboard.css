@@ -1885,3 +1885,220 @@ input[type="time"].dashboard-input::-webkit-calendar-picker-indicator {
 @media (prefers-reduced-motion: reduce) {
   .dashboard-nav__badge { animation: none; }
 }
+
+/* ============================================================================
+   [CHANGE] Date range + status drop-downs (replace the pill buttons and the search box)
+   ============================================================================ */
+.dashboard-filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+.dashboard-select { position: relative; display: inline-flex; flex-direction: column; gap: 4px; }
+.dashboard-select__label { font-size: var(--fs-xs); font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+.dashboard-select select {
+  appearance: none; -webkit-appearance: none;
+  min-width: 180px; min-height: 40px; padding: 4px 42px 4px 18px;
+  border: 1px solid #f6bcb9; border-radius: 999px;
+  background: var(--orange-soft); color: var(--ink);
+  font: inherit; font-size: var(--fs-sm); font-weight: 700; cursor: pointer;
+}
+.dashboard-select::after {   /* chevron */
+  content: ''; position: absolute; right: 19px; bottom: 16px; width: 7px; height: 7px;
+  border-right: 2px solid var(--ink); border-bottom: 2px solid var(--ink);
+  transform: rotate(45deg); pointer-events: none;
+}
+.dashboard-select select:hover { border-color: #e36b67; }
+.dashboard-select select:focus-visible { outline: 3px solid #cc5138; outline-offset: 2px; }
+[data-theme="dark"] .dashboard-select select { background: var(--surface); border-color: var(--border-strong); color: var(--text); }
+[data-theme="dark"] .dashboard-select::after { border-color: var(--text); }
+@media (max-width: 600px) { .dashboard-select { flex: 1; min-width: 0; } .dashboard-select select { width: 100%; min-width: 0; } }
+
+/* ============================================================================
+   [ADD] Dashboard tab as a store analytics page (all new classes start with `dbx-`)
+   Reuses the existing .dashboard-kpis / .dashboard-kpi cards and .dashboard-table rows.
+   The old .dashboard-filters / .dashboard-select rules above are no longer used (left in place).
+   ============================================================================ */
+.dashboard .dbx-muted { color: var(--text-muted); }
+.dashboard .dbx-small { font-size: var(--fs-xs); }
+.dashboard .dbx-star { color: var(--yellow); flex: none; }
+
+/* Icon filters + drop-down menu */
+.dashboard .dbx-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 22px; }
+.dashboard .dbx-menu { position: relative; }
+.dashboard .dbx-filter {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 42px; padding: 0 14px;
+  border: 1px solid #f6bcb9; border-radius: 999px;
+  background: var(--orange-soft); color: var(--ink);
+  font: inherit; font-size: var(--fs-sm); font-weight: 700; cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+.dashboard .dbx-filter svg:first-child { color: var(--dashboard-red); }
+.dashboard .dbx-filter:hover, .dashboard .dbx-filter.is-open { border-color: #e36b67; }
+.dashboard .dbx-filter:focus-visible { outline: 3px solid #cc5138; outline-offset: 2px; }
+.dashboard .dbx-filter.is-open svg:last-child { transform: rotate(180deg); }
+[data-theme='dark'] .dashboard .dbx-filter { background: var(--surface); border-color: var(--border-strong); color: var(--text); }
+.dashboard .dbx-menu__list {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 30;
+  min-width: 100%; width: max-content; max-width: 260px;
+  margin: 0; padding: 6px; list-style: none;
+  border: 1px solid var(--border-strong); border-radius: 16px;
+  background: var(--surface); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+}
+.dashboard .dbx-menu__item {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; padding: 9px 12px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--text);
+  font: inherit; font-size: var(--fs-sm); font-weight: 600; text-align: left; cursor: pointer;
+}
+.dashboard .dbx-menu__item:hover { background: var(--orange-soft); color: var(--ink); }
+.dashboard .dbx-menu__item.is-selected { color: var(--dashboard-red); font-weight: 800; }
+.dashboard .dbx-menu__item:focus-visible { outline: 2px solid #cc5138; outline-offset: -2px; }
+
+.dashboard .dbx-delta { display: flex; align-items: center; gap: 4px; }
+
+/* Cards + layout */
+.dashboard .dbx-card {
+  margin-bottom: 16px; padding: 18px 20px;
+  border: 1px solid var(--dashboard-kpi-line); border-radius: 22px; background: var(--surface);
+}
+.dashboard .dbx-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.dashboard .dbx-card__head h2 { margin: 0; font-size: var(--fs-sm); font-weight: 800; }
+.dashboard .dbx-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-bottom: 16px; }
+.dashboard .dbx-grid > .dbx-card, .dashboard .dbx-side .dbx-card { margin-bottom: 0; }
+.dashboard .dbx-side { display: flex; flex-direction: column; gap: 16px; }
+.dashboard .dbx-scroll { overflow-x: auto; scrollbar-width: thin; }
+.dashboard .dbx-empty { margin: 0; padding: 20px 0; color: var(--text-muted); font-size: var(--fs-sm); }
+
+/* Bars + pills */
+.dashboard .dbx-bar { display: block; height: 6px; border-radius: 999px; background: var(--dashboard-kpi-bg); overflow: hidden; }
+.dashboard .dbx-bar__fill { display: block; height: 100%; border-radius: 999px; background: var(--dashboard-red); }
+.dashboard .dbx-bar__fill--gold { background: var(--yellow); }
+.dashboard .dbx-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface);
+  font-size: var(--fs-in); font-weight: 700;
+}
+
+/* Best sellers table */
+.dashboard .dbx-products { min-width: 520px; }
+.dashboard .dbx-products ul { margin: 0; padding: 0; list-style: none; }
+.dashboard .dbx-products__head, .dashboard .dbx-products__row {
+  display: grid; grid-template-columns: 28px minmax(120px, 2fr) 110px 52px 80px minmax(90px, 1fr);
+  gap: 10px; align-items: center; padding: 10px 8px; font-size: var(--fs-xs);
+}
+.dashboard .dbx-products__head {
+  border-radius: 10px; background: #FFE8E4; color: var(--text-muted);
+  font-size: var(--fs-in); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+}
+[data-theme='dark'] .dashboard .dbx-products__head { background: var(--dashboard-kpi-bg); }
+.dashboard .dbx-products__row { border-top: 1px solid var(--border); }
+.dashboard .dbx-products__row.is-best { background: var(--dashboard-kpi-bg); }
+.dashboard .dbx-products__rank { color: var(--dashboard-red); font-weight: 800; }
+.dashboard .dbx-products__name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.dashboard .dbx-products__share { display: flex; align-items: center; gap: 8px; }
+.dashboard .dbx-products__share .dbx-bar { flex: 1; }
+.dashboard .dbx-best { padding: 1px 8px; border-radius: 999px; background: #fde68a; color: #7a4b00; font-size: 0.6rem; font-weight: 800; }
+
+/* Sales by day */
+.dashboard .dbx-days { display: flex; align-items: flex-end; gap: 8px; height: 150px; }
+.dashboard .dbx-days__col { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.dashboard .dbx-days__val { height: 14px; color: var(--text-muted); font-size: 0.6rem; font-weight: 700; }
+.dashboard .dbx-days__bar { display: block; width: 100%; max-height: calc(100% - 36px); border-radius: 8px 8px 4px 4px; background: var(--dashboard-kpi-line); }
+.dashboard .dbx-days__col.is-peak .dbx-days__bar { background: var(--dashboard-red); }
+.dashboard .dbx-days__col.is-peak .dbx-days__val { color: var(--dashboard-red); }
+.dashboard .dbx-days__lbl { color: var(--text-muted); font-size: 0.62rem; font-weight: 700; }
+
+/* Ratings */
+.dashboard .dbx-ratings { display: flex; align-items: center; gap: 18px; }
+.dashboard .dbx-ratings__score { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.dashboard .dbx-ratings__score strong { font-size: 2rem; line-height: 1; color: var(--dashboard-red); }
+.dashboard .dbx-ratings__score small { color: var(--text-muted); font-size: var(--fs-in); }
+.dashboard .dbx-stars { display: inline-flex; gap: 1px; }
+.dashboard .dbx-dist { flex: 1; display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.dashboard .dbx-dist li { display: grid; grid-template-columns: 10px 12px 1fr 18px; align-items: center; gap: 6px; font-size: var(--fs-in); color: var(--text-muted); }
+.dashboard .dbx-dist__n { text-align: right; }
+
+/* Order history inside a card: the table loses its own border */
+.dashboard .dbx-card .dashboard-table { border: 0; border-radius: 0; }
+.dashboard .dbx-more { display: flex; justify-content: center; padding-top: 12px; }
+
+@media (max-width: 900px) {
+  .dashboard .dbx-grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* ============================================================================
+   [ADD] "See reviews" button (Ratings card) + Reviews page
+   Card design follows the store reviews pop-up (ReviewsModal.css): name, stars + time ago,
+   "Ordered:" line, comment. New classes all start with `dbx-` like the rest of the dashboard page.
+   ============================================================================ */
+
+/* "See reviews ›" pill in the Ratings card header */
+.dashboard .dbx-seeall {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  min-height: 30px; padding: 0 14px;
+  border: 1px solid #f6bcb9; border-radius: 999px;
+  background: var(--surface); color: var(--dashboard-red);
+  font: inherit; font-size: var(--fs-in); font-weight: 800; white-space: nowrap; cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+.dashboard .dbx-seeall:hover { border-color: #e36b67; background: var(--orange-soft); }
+.dashboard .dbx-seeall:active { transform: scale(0.96); }
+.dashboard .dbx-seeall:focus-visible { outline: 3px solid #cc5138; outline-offset: 2px; }
+.dashboard .dbx-seeall svg { transition: transform 0.15s ease; }
+.dashboard .dbx-seeall:hover svg { transform: translateX(2px); }
+[data-theme='dark'] .dashboard .dbx-seeall { border-color: var(--border-strong); }
+
+/* Empty (unfilled) star */
+.dashboard .dbx-star--off { color: var(--border-strong); }
+
+/* Summary card on the Reviews page: a bit larger than the dashboard Ratings card */
+.dashboard .dbx-ratings--page { gap: clamp(18px, 5vw, 40px); }
+.dashboard .dbx-ratings--page .dbx-ratings__score strong { font-size: clamp(2.4rem, 8vw, 3.2rem); }
+.dashboard .dbx-ratings--page .dbx-dist { gap: 7px; }
+.dashboard .dbx-ratings--page .dbx-dist li { font-size: var(--fs-sm); }
+
+/* Review cards */
+.dashboard .dbx-rvlist { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.dashboard .dbx-rv {
+  padding: 14px 16px 16px;
+  border: 1px solid var(--border); border-radius: 16px; background: var(--surface);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.dashboard .dbx-rv:hover { border-color: var(--dashboard-kpi-line); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06); }
+.dashboard .dbx-rv__top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dashboard .dbx-rv__name { margin: 0; min-width: 0; font-size: var(--fs-sm); font-weight: 700; overflow-wrap: anywhere; }
+.dashboard .dbx-rv__tag {
+  flex: none; max-width: 60%; padding: 2px 10px; overflow: hidden;
+  border-radius: 999px; font-size: var(--fs-in); font-weight: 700; text-overflow: ellipsis; white-space: nowrap;
+}
+.dashboard .dbx-rv__tag--store { background: var(--dashboard-kpi-bg); color: var(--dashboard-red); }
+.dashboard .dbx-rv__tag--food { background: #fde68a; color: #7a4b00; }
+[data-theme='dark'] .dashboard .dbx-rv__tag--food { background: rgba(253, 230, 138, 0.18); color: #fde68a; }
+.dashboard .dbx-rv__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; color: var(--text-muted); font-size: var(--fs-in); font-weight: 600; }
+.dashboard .dbx-rv__ordered { margin: 8px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
+.dashboard .dbx-rv__text { margin: 6px 0 0; font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
+
+@media (max-width: 480px) {
+  .dashboard .dbx-rv { padding: 12px 14px 14px; }
+  .dashboard .dbx-rv__top { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .dashboard .dbx-rv__tag { max-width: 100%; }
+}
+
+/* [ADD] Most rated food card (Reviews page) */
+.dashboard .dbx-grid--even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; }
+.dashboard .dbx-topfood { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.dashboard .dbx-topfood__row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 14px;
+}
+.dashboard .dbx-topfood__row.is-best { background: var(--dashboard-kpi-bg); border-color: var(--dashboard-kpi-line); }
+.dashboard .dbx-topfood__name { display: flex; flex-direction: column; min-width: 0; font-size: var(--fs-sm); }
+.dashboard .dbx-topfood__name strong { overflow-wrap: anywhere; }
+.dashboard .dbx-topfood__name small { font-size: var(--fs-in); }
+@media (max-width: 900px) { .dashboard .dbx-grid--even { grid-template-columns: minmax(0, 1fr); } }
+.dashboard .dbx-grid--even > .dbx-card { min-width: 0; }
+.dashboard .dbx-card__head > * { min-width: 0; }
+/* [ADD] Latest food comments (Ratings card) + comment under "Most rated food" */
+.dashboard .dbx-comments { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border, rgba(127,127,127,.25)); }
+.dashboard .dbx-comments__title { margin: 0 0 10px; font-size: var(--fs-sm); font-weight: 700; }
+.dashboard .dbx-comments__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.dashboard .dbx-comments__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dashboard .dbx-comments__text { margin: 4px 0 2px; font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
+.dashboard .dbx-topfood__quote { display: block; margin-top: 2px; font-style: italic; color: var(--text-muted); overflow-wrap: anywhere; }

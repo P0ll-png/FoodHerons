@@ -1,8 +1,10 @@
+
 import { useEffect, useRef, useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import Icon from '../components/Icon'
 import EmptyState from '../components/EmptyState'
 import VendorCard from '../components/VendorCard'
+import RateItemModal from '../components/RateItemModal' // [ADD] pop-up to rate & comment on a single food item
 import { useAuth } from '../context/AuthContext'
 import { useVendors } from '../context/VendorContext'
 import { supabase } from '../lib/supabase'
@@ -21,6 +23,15 @@ const phFormat = (d) => [d.slice(0, 3), d.slice(3, 6), d.slice(6, 10)].filter(Bo
 const phValid = (d) => /^9\d{9}$/.test(d)
 
 const initials = (name) => (name || 'Student').trim().split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase() || 'S'
+
+// [ADD] Find a vendor's menu items however the vendor object stores them (`menu`, `items`, `menuItems` or `menu_items`;
+// either a flat list or a list of categories that each hold `items`). Returns a flat array of { id, name, image, ... }.
+const menuOf = (vendor) => {
+  const raw = vendor?.menu ?? vendor?.items ?? vendor?.menuItems ?? vendor?.menu_items ?? []
+  return (Array.isArray(raw) ? raw : Object.values(raw)).flatMap((x) => (Array.isArray(x?.items) ? x.items : [x]))
+}
+// [ADD] compare names ignoring case and extra spaces, so "Java Rice " still matches "Java rice"
+const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase()
 
 /* ---------- small pieces ---------- */
 
@@ -429,44 +440,208 @@ function Favorites({ items, onRemove }) {
 
 /* ---------- Reviews ---------- */
 
-function ReviewForm({ initial, onSave, onCancel, write = false }) {
-  const [rating, setRating] = useState(initial?.rating || 0)
-  const [text, setText] = useState(initial?.text || '')
-  return (
-    <form className={`pf-reviewform ${write ? 'pf-reviewform--write' : ''}`} onSubmit={(e) => { e.preventDefault(); if (rating) onSave({ rating, text: text.trim() }) }}>
-      <Stars value={rating} onChange={setRating} size={write ? 20 : 26} />
-      <textarea rows={write ? 4 : 3} value={text} onChange={(e) => setText(e.target.value)} placeholder="How was the food and pickup? (optional)" maxLength={280} />
-      <div className="pf-actions pf-actions--left">
-        <button className="pf-btn pf-btn--primary" type="submit" disabled={!rating}>{write ? 'Save Review' : 'Save review'}</button>
-        <button type="button" className="pf-btn pf-btn--ghost" onClick={onCancel}>Cancel</button>
-      </div>
-    </form>
-  )
+// [CHANGE] "Rate Store" pop-up, used for BOTH "Write a review" (new) and "Edit" (pre-filled), so they look identical.
+// Shows: title, one question + 5 stars with a word label, optional quick tags (store reviews), food item rows (clickable to open RateItemModal),
+// an optional comment and the buttons. Icons used are only ones already in icons.jsx (star / starFilled via Stars).
+const QUICK_TAGS = ['Fresh', 'Fast Pickup', 'Great Taste']   // tap-to-add phrases; they are saved at the start of the comment
+const RATE_WORDS = ['Poor', 'Fair', 'Okay', 'Good', 'Great']  // label under the stars
+
+// Split a saved store comment back into its quick tags and the free-text part, e.g. "Fresh, Fast Pickup · Loved it"
+const splitTags = (text = '') => {
+  const [first, ...rest] = text.split(' · ')
+  const parts = first ? first.split(', ') : []
+  return parts.length && parts.every((t) => QUICK_TAGS.includes(t)) ? { tags: parts, comment: rest.join(' · ') } : { tags: [], comment: text }
 }
 
-// Popup (same look as the dashboard's Edit Menu Item dialog)
-function Modal({ title, onClose, children }) {
+function RateExperienceModal({
+  title,                                   // header, e.g. "Rate Chicken Pastil House"
+  subtitle,                                // line under the header, e.g. "Order FH-000031"
+  vendorName,                              // [ADD] store name passed to RateItemModal when an item is clicked
+  orderedAt,                               // [ADD] optional order date passed to RateItemModal
+  question = 'How was the meal and experience?',
+  items = [],                              // food items: [{ menuItemId, name, qty?, image, rating?, reviewId? }]; rating/reviewId = already rated
+  initial = null,                          // { rating, text } when editing
+  showTags = true,                         // quick tags (store reviews only)
+  submitLabel = 'Submit review',   // [CHANGE] was 'Submit All Ratings'
+  cancelLabel = 'Cancel',          // [CHANGE] was 'Maybe Later'
+  onClose,
+  onSubmit,
+  onRateItem,                              // [ADD] callback when a student submits rating + comment for a single food item
+}) {
+  // when editing, restore the saved quick tags and the comment text
+  const start = showTags ? splitTags(initial?.text || '') : { tags: [], comment: initial?.text || '' }
+  const [storeRating, setStoreRating] = useState(initial?.rating || 0)   // main stars (required)
+  const [tags, setTags] = useState(start.tags)                           // selected quick tags
+  // { [menuItemId]: stars }, starts with the stars of items that were already rated (edit mode)
+  const [itemRatings, setItemRatings] = useState(() => Object.fromEntries(items.filter((it) => it.rating).map((it) => [it.menuItemId, it.rating])))
+  const [text, setText] = useState(start.comment)                        // comment (optional)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [activeItem, setActiveItem] = useState(null)                     // [ADD] food item currently open in RateItemModal
+  // [CHANGE] NEW: comment written for each food item, shown under the item here ({ [menuItemId]: text }); starts with saved comments
+  const [itemComments, setItemComments] = useState(() => Object.fromEntries(items.filter((it) => it.text).map((it) => [it.menuItemId, it.text])))
+
+  // Esc closes the pop-up (not while saving or when RateItemModal is open on top)
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose()
+    const onKey = (e) => e.key === 'Escape' && !busy && !activeItem && onClose() // [CHANGE] don't close parent if RateItemModal is open
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [busy, activeItem, onClose])
+
+  const toggleTag = (t) => setTags((l) => (l.includes(t) ? l.filter((x) => x !== t) : [...l, t]))
+
+  // Submit: main rating + comment (tags first) + only the items that got stars
+  const submit = async () => {
+    if (!storeRating || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onSubmit({
+        rating: storeRating,
+        text: [tags.join(', '), text.trim()].filter(Boolean).join(' · '),   // e.g. "Fresh, Fast Pickup · Loved it"
+        itemRatings: items.filter((it) => itemRatings[it.menuItemId]).map((it) => ({ ...it, rating: itemRatings[it.menuItemId] })),
+      })
+      // the parent closes this pop-up when the save succeeds
+    } catch (err) {
+      setError(err?.message || 'Could not submit your ratings. Please try again.')
+      setBusy(false)
+    }
+  }
 
   return (
-    <div className="pf-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="pf-modal" role="dialog" aria-modal="true" aria-labelledby="pf-modal-title">
-        <h2 id="pf-modal-title" className="pf-modal__title">{title}</h2>
-        {children}
+    <div className="pf-overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <div className="pf-modal pf-rx ri-rx" role="dialog" aria-modal="true" aria-labelledby="pf-rx-title">
+        {/* ---------- Header (left-aligned via .pf-rx__head in Profile.css) ---------- */}
+        <header className="pf-rx__head">
+          <h2 id="pf-rx-title">{title}</h2>
+          {subtitle && <p>{subtitle}</p>}
+        </header>
+
+        {/* ---------- Scrollable body: question + stars, then food items ---------- */}
+        <div className="pf-rx__body">
+          <section className="pf-rx__store ri-rx__store">
+            <p className="pf-rx__q">{question}</p>
+            <div className="pf-rx__stars"><Stars value={storeRating} onChange={setStoreRating} size={40} /> {/* [CHANGE] bigger stars (was 34) */}</div>
+            <p className="pf-rx__word ri-rx__word" aria-live="polite">{storeRating ? RATE_WORDS[storeRating - 1] : ''}</p>
+            {/* [CHANGE] tick on selected tags so state is not shown by colour alone */}
+            {showTags && (
+            <div className="pf-rx__chips ri-rx__chips" role="group" aria-label="Quick feedback">
+                {QUICK_TAGS.map((t) => (
+                  <button key={t} type="button" aria-pressed={tags.includes(t)} className={`pf-rx__chip ri-rx__chip ${tags.includes(t) ? 'is-on' : ''}`} onClick={() => toggleTag(t)}>{tags.includes(t) && <span aria-hidden="true">✓ </span>}{t}</button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {items.length > 0 && (
+            <>
+            {/* [CHANGE] NEW: small heading so it is clear each item can be rated separately */}
+            <p className="ri-rx__section">Rate each item</p>
+            <ul className="pf-rx__items">
+              {items.map((it) => (
+                <li key={it.menuItemId} className="pf-rx__item">
+                  <Photo src={it.image} className="pf-photo--thumb" />
+                  {/* [CHANGE] clickable food item button that opens RateItemModal to rate & leave a comment */}
+                  <button
+                    type="button"
+                    className="pf-rx__name pf-rx__item-link ri-rx__item-link"
+                    aria-expanded={activeItem?.menuItemId === it.menuItemId}
+                    onClick={() => setActiveItem(it)}
+                  >
+                    <span>{it.name}</span>
+                    {it.qty && <span className="pf-rx__qty">×{it.qty}</span>}
+                    <span className="pf-rx__item-hint ri-rx__item-hint">{itemComments[it.menuItemId] ? 'Edit comment' : 'Add a comment'}</span> {/* [CHANGE] was "Leave comment"; says "Edit comment" once one is written */}
+                    {/* [CHANGE] NEW: the comment you wrote for this item is shown here */}
+                    {itemComments[it.menuItemId] && <span className="ri-rx__item-comment">{itemComments[it.menuItemId]}</span>}
+                  </button>
+                  <Stars value={itemRatings[it.menuItemId] || 0} onChange={(n) => setItemRatings((r) => ({ ...r, [it.menuItemId]: n }))} size={22} />
+                </li>
+              ))}
+            </ul>
+            </>
+          )}
+
+          {/* [CHANGE] the comment box now scrolls with the body; only the buttons below are sticky */}
+          <div className="ri-rx__comment">
+            {/* [CHANGE] visible label "Anything else?" + clearer placeholder (was only an aria-label and "Any additional thoughts? (optional)") */}
+            <label className="ri-rx__label" htmlFor="pf-rx-comment">Anything else? <span>(optional)</span></label>
+            <textarea id="pf-rx-comment" rows={3} value={text} onChange={(e) => setText(e.target.value)} maxLength={200} placeholder="Tell other students what stood out…" />
+          </div>
+        </div>
+
+        {/* ---------- Footer: error + actions (the only sticky part) ---------- */}
+        <footer className="pf-rx__foot ri-rx__foot">
+          {error && <p className="pf-msg" role="alert">{error}</p>}
+          {/* [CHANGE] Cancel now comes first, the main action last (primary is on the right) */}
+          <div className="pf-rx__actions ri-rx__actions">
+            <button type="button" className="pf-btn pf-btn--ghost" onClick={onClose} disabled={busy}>{cancelLabel}</button>
+            <button type="button" className="pf-btn pf-btn--primary" onClick={submit} disabled={!storeRating || busy}>{busy ? 'Saving…' : submitLabel}</button>
+          </div>
+        </footer>
       </div>
+
+      {/* [ADD] Single food item rating + comment pop-up */}
+      {activeItem && (
+        <RateItemModal
+          open={Boolean(activeItem)}
+          onClose={() => setActiveItem(null)}
+          item={{ id: activeItem.menuItemId, name: activeItem.name }}
+          vendorName={vendorName || title.replace(/^Rate\s+/i, '')}
+          orderedAt={orderedAt}
+          initialRating={itemRatings[activeItem.menuItemId] || activeItem.rating || 0}
+          initialText={itemComments[activeItem.menuItemId] || ''} // [CHANGE] NEW: reopen with the comment already written
+          onSubmit={async ({ rating, text: itemComment }) => {
+            setItemRatings((r) => ({ ...r, [activeItem.menuItemId]: rating }))
+            await onRateItem?.(activeItem, { rating, text: itemComment })
+            setItemComments((c) => ({ ...c, [activeItem.menuItemId]: itemComment })) // [CHANGE] NEW: show it under the item
+            setActiveItem(null)
+          }}
+        />
+      )}
     </div>
   )
 }
 
-function Reviews({ pending, past, onSubmitReview, onUpdateReview }) {
+// [CHANGE] One filter shown ABOVE the Pending and Past Reviews sections: All / Store reviews / Food item reviews.
+// 'all' shows every review; 'store' and 'item' match the `kind` field on each review.
+const REVIEW_KINDS = [['all', 'All'], ['store', 'Store reviews'], ['item', 'Food item reviews']]
+function ReviewFilterTabs({ value, onChange, label }) {
+  return (
+    <div className="pf-tabs pf-tabs--filter" role="tablist" aria-label={label}>
+      {REVIEW_KINDS.map(([k, text]) => (
+        <button key={k} type="button" role="tab" aria-selected={value === k} className={`pf-tab ${value === k ? 'is-on' : ''}`} onClick={() => onChange(k)}>{text}</button>
+      ))}
+    </div>
+  )
+}
+
+function Reviews({ pending, past, orderItems = {}, onSubmitReview, onUpdateReview, onRateSingleItem }) { // [CHANGE] added onRateSingleItem
   const [editing, setEditing] = useState(null)
   const [error, setError] = useState('')
-  const [editingPast, setEditingPast] = useState(null)            
-  const editingReview = past.find((r) => r.id === editingPast)      
+  const [editingPast, setEditingPast] = useState(null)
+  const [ratingItemCard, setRatingItemCard] = useState(null)      // [ADD] past item review opened directly in RateItemModal
+  const [kind, setKind] = useState('all')   // [CHANGE] one filter for both sections: 'all' | 'store' | 'item'
+  // [CHANGE] 'all' keeps everything; otherwise only reviews whose kind matches
+  const matches = (x) => kind === 'all' || (x.kind || 'store') === kind
+  const shownPending = pending.filter(matches)
+  const shownPast = past.filter(matches)
+  const editingReview = past.find((r) => r.id === editingPast)
+  // [CHANGE] food items shown in the Edit pop-up:
+  //  - editing an ITEM review: none (the pop-up only edits that item)
+  //  - editing a STORE review: every item of that order; ones already rated show their stars, the others start empty
+  const editItems = (() => {
+    if (!editingReview || editingReview.kind === 'item') return []
+    const ratedFor = (menuItemId) => past.find((x) => x.kind === 'item' && x.menuItemId === menuItemId)   // existing item rating (one per item)
+    const fromOrder = (orderItems[editingReview.orderId] ?? []).map((it) => {
+      const done = ratedFor(it.menuItemId)
+      return { ...it, rating: done?.rating, reviewId: done?.id, text: done?.text }   // [CHANGE] text = saved item comment
+    })
+    // also keep items rated for this order that could not be matched to a menu item above
+    const extra = past
+      .filter((x) => x.kind === 'item' && x.orderId === editingReview.orderId && !fromOrder.some((it) => it.menuItemId === x.menuItemId))
+      .map((x) => ({ menuItemId: x.menuItemId, reviewId: x.id, name: x.itemName, image: x.image, rating: x.rating, text: x.text })) // [CHANGE] + text
+    return [...fromOrder, ...extra]
+  })()
   const writing = pending.find((p) => p.id === editing) // the order whose "Write a review" popup is open
 
   // Submit a review for a completed order: insert {vendor_id, order_id, rating, text} only.
@@ -476,6 +651,7 @@ function Reviews({ pending, past, onSubmitReview, onUpdateReview }) {
       await onSubmitReview(p, data)
       setEditing(null)
     } catch (err) {
+      setEditing(null)   // [CHANGE] the pending card may already be gone if only the item ratings failed, so close and show the error on the page
       setError(err?.message || 'Could not submit your review. Please try again.')
     }
   }
@@ -496,77 +672,151 @@ function Reviews({ pending, past, onSubmitReview, onUpdateReview }) {
 
       {error && <p className="pf-msg" role="alert">{error}</p>}
 
+      {/* [CHANGE] filter moved here, above both Pending and Past Reviews */}
+      <ReviewFilterTabs value={kind} onChange={setKind} label="Filter reviews" />
+
+      {/* [CHANGE] no Pending section under "Food item reviews" (food items are rated together with the order, inside Rate Your Experience) */}
+      {kind !== 'item' && (
       <div className="pf-panel">
-        <h2 className="pf-sub">Pending</h2>
-        {pending.length === 0 ? (
-          <EmptyState compact icon="check" title="You’re all caught up" text="Completed orders waiting for a rating will appear here." />
+        {/* [CHANGE] "Pending" renamed and given a count badge */}
+        <h2 className="pf-sub pf-sub--count">Waiting for your review{shownPending.length > 0 && <span className="pf-count">{shownPending.length} {shownPending.length === 1 ? 'order' : 'orders'}</span>}</h2>
+        {shownPending.length === 0 ? (
+          <EmptyState compact icon="check" title="You’re all caught up" text={kind === 'store' ? 'Completed orders waiting for a store rating will appear here.' : kind === 'item' ? 'Food items waiting for a rating will appear here.' : 'Completed orders waiting for a rating will appear here.'} />
         ) : (
           <ul className="pf-list">
-            {pending.map((p) => (
+            {shownPending.map((p) => (
               <li key={p.id} className="pf-row-card pf-review pf-review--pending">
                 <Photo src={p.image} className="pf-photo--thumb" />
                 <div className="pf-review__main">
                   <h3>How was {p.vendor}?</h3>
                   <p className="pf-muted">Order {p.id} is ready to rate.</p>
                 </div>
-                <button type="button" className="pf-btn pf-btn--outline pf-btn--sm" onClick={() => setEditing(p.id)}>Write a review</button>
+                {/* [CHANGE] NEW: faint stars hint that you rate here; button is now solid (primary) so it is the clear action */}
+                <span className="pf-review__hint" aria-hidden="true">★★★★★</span>
+                <button type="button" className="pf-btn pf-btn--primary pf-btn--sm" onClick={() => setEditing(p.id)}>Write a review</button>
               </li>
             ))}
           </ul>
         )}
       </div>
+      )}
 
       <div className="pf-panel">
-        <h2 className="pf-sub">Past Reviews</h2>
-        {past.length === 0 ? (
-          <EmptyState compact icon="review" title="No reviews yet" text="Your ratings help other students pick where to eat." />
+        <h2 className="pf-sub">Past reviews</h2> {/* [CHANGE] sentence case */}
+        {shownPast.length === 0 ? (
+          <EmptyState compact icon="review" title={kind === 'store' ? 'No store reviews yet' : kind === 'item' ? 'No food item reviews yet' : 'No reviews yet'} text="Your ratings help other students pick where to eat." />
         ) : (
           <ul className="pf-list">
-            {past.map((r) => (
+            {shownPast.map((r) => {
+              // [CHANGE] NEW: split saved quick tags from the comment so tags show as chips (food item reviews have no tags)
+              const { tags: savedTags, comment: savedComment } = r.kind === 'item' ? { tags: [], comment: r.text } : splitTags(r.text)
+              return (
               <li key={r.id} className="pf-row-card pf-review">
                 <Photo src={r.image} className="pf-photo--thumb" />
                 <div className="pf-review__main">
                   <div className="pf-review__head">
-                    <h3>{r.vendor}</h3>
+                    {/* [CHANGE] Food item titles in Past Reviews are clickable and open RateItemModal */}
+                    {r.kind === 'item' ? (
+                      <h3>
+                        <button
+                          type="button"
+                          className="pf-review__item-link"
+                          aria-expanded={ratingItemCard?.id === r.id}
+                          onClick={() => setRatingItemCard(r)}
+                        >
+                          {r.itemName}
+                        </button>
+                      </h3>
+                    ) : (
+                      <h3>{r.vendor}</h3>
+                    )}
                     <span className="pf-review__meta">
                       <span className="pf-muted">{r.date}</span>
                       {/* [ADD] edit button */}
-                      <button type="button" className="pf-btn pf-btn--outline pf-btn--sm" onClick={() => setEditingPast(r.id)}>Edit</button>
+                      <button
+                        type="button"
+                        className="pf-btn pf-btn--outline pf-btn--sm"
+                        onClick={() => (r.kind === 'item' ? setRatingItemCard(r) : setEditingPast(r.id))} // [CHANGE] item reviews open RateItemModal
+                      >
+                        Edit review {/* [CHANGE] was "Edit" */}
+                      </button>
                     </span>
                   </div>
-                  <Stars value={r.rating} />
-                  {r.text && <p>{r.text}</p>}
+                  {r.kind === 'item' && <p className="pf-muted">{r.vendor}</p>}   {/* [ADD] which store the item is from */}
+                  {/* [CHANGE] stars + quick-tag chips on one row, then the comment */}
+                  <div className="pf-review__rating">
+                    <Stars value={r.rating} />
+                    {savedTags.map((t) => <span key={t} className="pf-chip">{t}</span>)}
+                  </div>
+                  {savedComment && <p>{savedComment}</p>}
                 </div>
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
       </div>
 
+      {/* [CHANGE] "Write a review" now opens the Rate Your Experience pop-up (store + food items) */}
       {writing && (
-        <Modal title="Write a Review" onClose={() => setEditing(null)}>
-          <div className="pf-modal__top">
-            <Photo src={writing.image} className="pf-photo--thumb pf-photo--modal" />
-            <div className="pf-modal__who">
-              <h3>How was {writing.vendor}?</h3>
-              <p>Order {writing.id} is ready to rate.</p>
-            </div>
-          </div>
-          <ReviewForm write onSave={(d) => savePending(writing, d)} onCancel={() => setEditing(null)} />
-        </Modal>
+        <RateExperienceModal
+          title={`Rate ${writing.vendor}`}
+          subtitle={`Order ${writing.id}`}
+          vendorName={writing.vendor}
+          orderedAt={writing.placedAt}
+          items={writing.items}
+          onClose={() => setEditing(null)}
+          onSubmit={(d) => savePending(writing, d)}
+          onRateItem={(item, payload) =>
+            onRateSingleItem?.(item, payload, {
+              vendorId: writing.vendorId,
+              orderId: writing.orderId,
+              vendor: writing.vendor,
+              image: writing.image,
+            })
+          }
+        />
       )}
-      {/* [ADD] Edit Review popup, same layout as "Write a Review" but pre-filled */}
+      {/* [CHANGE] Edit uses the same pop-up as "Write a review", pre-filled with the saved rating and comment */}
       {editingReview && (
-        <Modal title="Edit Review" onClose={() => setEditingPast(null)}>
-          <div className="pf-modal__top">
-            <Photo src={editingReview.image} className="pf-photo--thumb pf-photo--modal" />
-            <div className="pf-modal__who">
-              <h3>{editingReview.vendor}</h3>
-              <p>Update your rating or comment.</p>
-            </div>
-          </div>
-          <ReviewForm write initial={editingReview} onSave={(d) => savePast(editingReview, d)} onCancel={() => setEditingPast(null)} />
-        </Modal>
+        <RateExperienceModal
+          title={`Rate ${editingReview.kind === 'item' ? editingReview.itemName : editingReview.vendor}`}
+          subtitle={editingReview.kind === 'item' ? editingReview.vendor : 'Update your rating or comment.'}
+          vendorName={editingReview.vendor}
+          orderedAt={editingReview.createdAt}
+          question={editingReview.kind === 'item' ? 'How was it?' : 'How was the meal and experience?'}
+          showTags={editingReview.kind !== 'item'}
+          items={editItems}
+          initial={editingReview}
+          submitLabel="Save changes" // [CHANGE] sentence case
+          cancelLabel="Cancel"
+          onClose={() => setEditingPast(null)}
+          onSubmit={(d) => savePast(editingReview, d)}
+          onRateItem={(item, payload) =>
+            onRateSingleItem?.(item, payload, {
+              vendorId: editingReview.vendorId,
+              orderId: editingReview.orderId,
+              vendor: editingReview.vendor,
+              image: editingReview.image,
+            })
+          }
+        />
+      )}
+
+      {/* [ADD] Opens RateItemModal directly when clicking a food item in Past Reviews */}
+      {ratingItemCard && (
+        <RateItemModal
+          open={Boolean(ratingItemCard)}
+          onClose={() => setRatingItemCard(null)}
+          item={{ id: ratingItemCard.menuItemId, name: ratingItemCard.itemName }}
+          vendorName={ratingItemCard.vendor}
+          orderedAt={ratingItemCard.createdAt}
+          initialRating={ratingItemCard.rating || 0}
+          onSubmit={async ({ rating, text }) => {
+            await onUpdateReview(ratingItemCard, { rating, text })
+            setRatingItemCard(null)
+          }}
+        />
       )}
     </>
   )
@@ -793,6 +1043,7 @@ export default function Profile() {
   const [favorites, setFavorites] = useState([]) // list of vendor_id strings
   const [pending, setPending] = useState([]) // completed orders with no review yet
   const [past, setPast] = useState([]) // submitted reviews
+  const [orderItems, setOrderItems] = useState({}) // [ADD] { [order uuid]: [{ menuItemId, name, qty, image }] } every item of every order
 
   const userId = user?.id
 
@@ -804,9 +1055,15 @@ export default function Profile() {
     const vendorLabel = (vid) => getVendor(vid)?.name ?? 'Vendor'
     // CHANGED: thumbnails now use the store's logo (undefined -> the orange placeholder still shows if the store has no logo)
     const vendorLogo = (vid) => getVendor(vid)?.logo || undefined
+    // [ADD] name of the food item for an item review: try the vendor's menu first, then the saved ordered_summary
+    // (assumes the vendor object keeps its menu in `menu` or `items`, adjust if yours is named differently)
+    const itemLabel = (vid, menuItemId, summary) => {
+      return menuOf(getVendor(vid)).find((m) => String(m.id) === String(menuItemId))?.name ?? summary ?? 'Food item'
+    }
 
     ;(async () => {
-      const [ordersRes, favRes, reviewsRes] = await Promise.all([
+      // [CHANGE] item_reviews is fetched together with orders, favorites and store reviews
+      const [ordersRes, favRes, reviewsRes, itemReviewsRes] = await Promise.all([
         supabase
           .from('orders')
           .select('id, code, vendor_id, status, total, placed_at, cancel_reason, order_items(name, qty, unit_price)')
@@ -814,12 +1071,15 @@ export default function Profile() {
           .order('placed_at', { ascending: false }),
         supabase.from('favorites').select('vendor_id').eq('student_id', userId),
         supabase.from('reviews').select('id, order_id, vendor_id, rating, text, created_at, ordered_summary').eq('student_id', userId),
+        // [ADD] this student's food item reviews (the "Food item reviews" filter shows these)
+        supabase.from('item_reviews').select('id, menu_item_id, vendor_id, order_id, rating, text, created_at, ordered_summary').eq('student_id', userId),
       ])
       if (!active) return
 
       if (ordersRes.error) console.error('Failed to load orders:', ordersRes.error)
       if (favRes.error) console.error('Failed to load favorites:', favRes.error)
       if (reviewsRes.error) console.error('Failed to load reviews:', reviewsRes.error)
+      if (itemReviewsRes.error) console.error('Failed to load item reviews:', itemReviewsRes.error)   // [ADD]
 
       const orderRows = ordersRes.data ?? []
       const adapted = orderRows.map((o) => ({
@@ -841,19 +1101,58 @@ export default function Profile() {
       setFavorites((favRes.data ?? []).map((f) => f.vendor_id))
 
       const reviews = reviewsRes.data ?? []
-      setPast(
-        reviews.map((r) => ({
-          id: r.id,
-          vendor: vendorLabel(r.vendor_id),
-          date: r.created_at ? new Date(r.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '',
-          rating: r.rating,
-          text: r.text,
-          image: vendorLogo(r.vendor_id), 
-        }))
-      )
+      const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '')
+      // store reviews (kind 'store')
+      const storePast = reviews.map((r) => ({
+        id: r.id,
+        orderId: r.order_id,   // [ADD] lets Edit find the food items of the same order
+        vendorId: r.vendor_id, // [ADD] needed to save new item ratings from the Edit pop-up
+        vendor: vendorLabel(r.vendor_id),
+        date: fmtDate(r.created_at),
+        createdAt: r.created_at,
+        rating: r.rating,
+        text: r.text,
+        image: vendorLogo(r.vendor_id),
+        kind: 'store',
+      }))
+      // [ADD] food item reviews (kind 'item'), read from item_reviews
+      const itemPast = (itemReviewsRes.data ?? []).map((r) => ({
+        id: r.id,
+        orderId: r.order_id,          // [ADD]
+        menuItemId: String(r.menu_item_id),   // [ADD]
+        vendor: vendorLabel(r.vendor_id),
+        itemName: itemLabel(r.vendor_id, r.menu_item_id, r.ordered_summary),
+        date: fmtDate(r.created_at),
+        createdAt: r.created_at,
+        rating: r.rating,
+        text: r.text,
+        image: vendorLogo(r.vendor_id),
+        kind: 'item',
+      }))
+      // [CHANGE] one list, newest first, so "All" mixes both kinds in date order
+      setPast([...storePast, ...itemPast].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)))
 
       // Pending = completed orders that don't yet have a matching review row.
       const reviewedOrderIds = new Set(reviews.map((r) => r.order_id).filter(Boolean))
+      // [ADD] food items this student already rated (one rating per item, enforced by item_reviews)
+      const reviewedItemIds = new Set((itemReviewsRes.data ?? []).map((r) => String(r.menu_item_id)))
+      // [ADD] turn ALL lines of an order into items: match each line to the vendor's menu by name to get its id (and photo)
+      // (assumes vendor menu items look like { id, name, image }; adjust if yours differ)
+      const orderLines = (o) => {
+        const menu = menuOf(getVendor(o.vendor_id))
+        return (o.order_items ?? [])
+          .map((oi) => {
+            const m = menu.find((x) => sameName(x.name, oi.name))
+            // no match = no menu id to save the rating under, so the item can't be shown (check the console to see which one)
+            if (!m) console.warn(`Rate pop-up: no menu item matches "${oi.name}" for vendor ${o.vendor_id}`)
+            return m ? { menuItemId: String(m.id), name: oi.name, qty: oi.qty, image: m.image || undefined } : null
+          })
+          .filter(Boolean)
+      }
+      // [ADD] keep every order's items so the Edit pop-up can show them too (not only the ones still unrated)
+      setOrderItems(Object.fromEntries(orderRows.map((o) => [o.id, orderLines(o)])))
+      // items still waiting for a rating (used by "Write a review")
+      const rateableItems = (o) => orderLines(o).filter((it) => !reviewedItemIds.has(it.menuItemId))
       setPending(
         orderRows
           .filter((o) => o.status === 'completed' && !reviewedOrderIds.has(o.id))
@@ -863,6 +1162,9 @@ export default function Profile() {
             vendorId: o.vendor_id,
             vendor: vendorLabel(o.vendor_id),
             image: vendorLogo(o.vendor_id),
+            placedAt: o.placed_at,     // [ADD] passed to RateItemModal for "Ordered <date>"
+            items: rateableItems(o),   // [ADD] food items shown in the Rate Your Experience pop-up
+            kind: 'store',             // [ADD]
           }))
       )
     })()
@@ -885,8 +1187,7 @@ export default function Profile() {
   }
 
   // Insert a review (only {vendor_id, order_id, rating, text}); on success move pending -> past.
-   // Insert a review (only {vendor_id, order_id, rating, text}); on success move pending -> past.
-  const submitReview = async (p, { rating, text }) => {
+  const submitReview = async (p, { rating, text, itemRatings = [] }) => {
     const { data, error } = await supabase          
       .from('reviews')
       .insert({ vendor_id: p.vendorId, order_id: p.orderId, rating, text })
@@ -894,15 +1195,133 @@ export default function Profile() {
       .single()                                     
     if (error) throw error
     const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-    setPast((l) => [{ id: data.id, vendor: p.vendor, image: p.image, date: today, rating, text }, ...l])   
+    const nowIso = new Date().toISOString()
+    setPast((l) => [{ id: data.id, orderId: p.orderId, vendor: p.vendor, image: p.image, date: today, createdAt: nowIso, rating, text, kind: p.kind || 'store' }, ...l])
     setPending((l) => l.filter((x) => x.id !== p.id))
+
+    // [ADD] save the food item ratings (only the items that got stars and weren't already saved via RateItemModal)
+    const unsavedItems = itemRatings.filter(
+      (i) => !past.some((x) => x.kind === 'item' && x.menuItemId === i.menuItemId)
+    )
+    if (unsavedItems.length) {
+      const { data: saved, error: itemErr } = await supabase
+        .from('item_reviews')
+        .insert(unsavedItems.map((i) => ({
+          menu_item_id: i.menuItemId,
+          vendor_id: p.vendorId,
+          order_id: p.orderId,
+          student_id: user.id,
+          author_name: user.full_name || 'Student',
+          ordered_summary: i.name,
+          rating: i.rating,
+        })))
+        .select('id, menu_item_id')
+      if (itemErr) throw new Error('Your store review was saved, but we couldn’t save the food item ratings.')
+      // show the new item reviews in Past Reviews right away
+      setPast((l) => [
+        ...(saved ?? []).map((row) => {
+          const i = unsavedItems.find((x) => x.menuItemId === String(row.menu_item_id))
+          return { id: row.id, orderId: p.orderId, menuItemId: String(row.menu_item_id), vendor: p.vendor, itemName: i?.name, image: p.image, date: today, createdAt: nowIso, rating: i?.rating, text: '', kind: 'item' }
+        }),
+        ...l,
+      ])
+    }
   }
 
-  // [ADD] update an existing review's rating and text, then refresh it in local state
-  const updateReview = async (r, { rating, text }) => {
-    const { error } = await supabase.from('reviews').update({ rating, text }).eq('id', r.id)
+  // [CHANGE] update an existing review's rating and text, and any already-rated food items whose stars were changed
+  const updateReview = async (r, { rating, text, itemRatings = [] }) => {
+    // item reviews live in item_reviews, store reviews in reviews
+    const table = r.kind === 'item' ? 'item_reviews' : 'reviews'
+    const { error } = await supabase.from(table).update({ rating, text }).eq('id', r.id)
     if (error) throw error
     setPast((l) => l.map((x) => (x.id === r.id ? { ...x, rating, text } : x)))
+
+    // [ADD] items shown in the edit pop-up that already had a rating: save only the ones that changed
+    const changed = itemRatings.filter((i) => i.reviewId && past.find((x) => x.id === i.reviewId)?.rating !== i.rating)
+    for (const i of changed) {
+      const { error: itemErr } = await supabase.from('item_reviews').update({ rating: i.rating }).eq('id', i.reviewId)
+      if (itemErr) throw new Error('Your review was updated, but we couldn’t update some food item ratings.')
+      setPast((l) => l.map((x) => (x.id === i.reviewId ? { ...x, rating: i.rating } : x)))
+    }
+
+    // [ADD] items of this order that had no rating yet and got stars now: insert them as new item reviews
+    const added = itemRatings.filter((i) => !i.reviewId)
+    if (added.length) {
+      const { data: saved, error: addErr } = await supabase
+        .from('item_reviews')
+        .insert(added.map((i) => ({
+          menu_item_id: i.menuItemId,
+          vendor_id: r.vendorId,
+          order_id: r.orderId,
+          student_id: user.id,
+          author_name: user.full_name || 'Student',
+          ordered_summary: i.name,
+          rating: i.rating,
+        })))
+        .select('id, menu_item_id')
+      if (addErr) throw new Error('Your review was updated, but we couldn’t save the new food item ratings.')
+      const nowIso = new Date().toISOString()
+      const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      // show them in Past Reviews right away
+      setPast((l) => [
+        ...(saved ?? []).map((row) => {
+          const i = added.find((x) => x.menuItemId === String(row.menu_item_id))
+          return { id: row.id, orderId: r.orderId, menuItemId: String(row.menu_item_id), vendor: r.vendor, itemName: i?.name, image: r.image, date: today, createdAt: nowIso, rating: i?.rating, text: '', kind: 'item' }
+        }),
+        ...l,
+      ])
+    }
+  }
+
+  // [ADD] Save rating + comment for a single food item opened from RateItemModal
+  const rateSingleItem = async (item, { rating, text }, contextMeta) => {
+    const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    const nowIso = new Date().toISOString()
+    const existing = past.find((x) => x.kind === 'item' && (x.id === item.reviewId || x.menuItemId === item.menuItemId))
+
+    if (existing) {
+      const { error } = await supabase
+        .from('item_reviews')
+        .update({ rating, text })
+        .eq('id', existing.id)
+      if (error) throw error
+      setPast((l) => l.map((x) => (x.id === existing.id ? { ...x, rating, text } : x)))
+      return
+    }
+
+    const { data: saved, error } = await supabase
+      .from('item_reviews')
+      .insert({
+        menu_item_id: item.menuItemId,
+        vendor_id: contextMeta.vendorId,
+        order_id: contextMeta.orderId,
+        student_id: user.id,
+        author_name: user.full_name || 'Student',
+        ordered_summary: item.name,
+        rating,
+        text,
+      })
+      .select('id, menu_item_id')
+      .single()
+
+    if (error) throw error
+
+    setPast((l) => [
+      {
+        id: saved.id,
+        orderId: contextMeta.orderId,
+        menuItemId: String(saved.menu_item_id),
+        vendor: contextMeta.vendor,
+        itemName: item.name,
+        date: today,
+        createdAt: nowIso,
+        rating,
+        text,
+        image: contextMeta.image,
+        kind: 'item',
+      },
+      ...l,
+    ])
   }
 
   const view = params.get('view')
@@ -915,7 +1334,16 @@ export default function Profile() {
     settings: <AccountSettings onBack={close} onDeleted={leave} changePassword={auth.changePassword} deleteAccount={auth.deleteAccount} />,
     orders: <Orders active={activeOrders} past={pastOrders} onReorder={(id) => navigate(`/vendor/${id}`)} onOpen={(uuid) => navigate(`/order/${uuid}`)}/>,
     favorites: <Favorites items={favorites} onRemove={removeFavorite} />,
-    reviews: <Reviews pending={pending} past={past} onSubmitReview={submitReview} onUpdateReview={updateReview} />,   // [CHANGE] added onUpdateReview
+    reviews: (
+      <Reviews
+        pending={pending}
+        past={past}
+        orderItems={orderItems}
+        onSubmitReview={submitReview}
+        onUpdateReview={updateReview}
+        onRateSingleItem={rateSingleItem} // [ADD] wire single-item rating + comment handler
+      />
+    ),
   }
 
   return (

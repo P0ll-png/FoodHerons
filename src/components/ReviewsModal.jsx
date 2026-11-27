@@ -41,6 +41,8 @@ const Stars = ({ value, size }) => (
   </span>
 )
 
+const RATE_WORDS = ['Poor', 'Fair', 'Okay', 'Good', 'Great']  // [CHANGE] NEW: hint under the tappable stars in the empty state
+
 export default function ReviewsModal({
   open,
   onClose,
@@ -48,12 +50,26 @@ export default function ReviewsModal({
   reviews = [],
   breakdown: breakdownProp,
   onOrder,
+  canRate = false,                       // [CHANGE] NEW: true only if this customer has ordered from this store / item
+  onRate,                             
+  title,                                
+  subtitle = 'Reviews',                
+  rating,                               
+  ratingCount,                           
+  rateLabel = 'Rate this store',         
+  orderLabel = 'Order from this stall', 
+  emptyText = 'Be the first to share how your order was. You can leave a review once you have picked up an order from this stall.', // [CHANGE] NEW: empty-state message
+  orderedAt,                                                 
+  orderedPrefix = 'You ordered this on',                    
+  emptyOrderedTitle = 'Be the first to rate it',               // [CHANGE] NEW: empty-state title when the customer HAS ordered
+  emptyOrderedText = 'No one has reviewed this item yet. Tell other students how it tasted.',
 }) {
   const [sort, setSort] = useState('top')
-  const [liked, setLiked] = useState({}) // review id -> true (local "Helpful" toggle)
+  const [hoverStar, setHoverStar] = useState(0) 
+  const [liked, setLiked] = useState({})
   const closeRef = useRef(null)
   const dialogRef = useRef(null)
-  const onCloseRef = useRef(onClose) // always points at the latest onClose
+  const onCloseRef = useRef(onClose) 
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
 
   const isEmpty = reviews.length === 0
@@ -111,6 +127,10 @@ export default function ReviewsModal({
 
   const toggleHelpful = (id) => setLiked((s) => ({ ...s, [id]: !s[id] }))
 
+  const orderedLabel = orderedAt
+    ? new Date(orderedAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })
+    : ''
+
   return createPortal(
     <div className="rv-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div
@@ -123,8 +143,8 @@ export default function ReviewsModal({
         {/* ---------- Header ---------- */}
         <header className="rv-head">
           <div className="rv-head__text">
-            <h2 id="rv-title">{vendor.name}</h2>
-            <p>Reviews</p>
+            <h2 id="rv-title">{title ?? vendor.name}</h2>  
+            <p>{subtitle}</p>                             
           </div>
           <button ref={closeRef} type="button" className="rv-close" onClick={onClose} aria-label="Close reviews">
             <Icon name="close" size={18} />
@@ -132,24 +152,61 @@ export default function ReviewsModal({
         </header>
 
         <div className="rv-body">
-         {isEmpty ? (
-          /* ---------- Empty state: no reviews yet ---------- */
+         {isEmpty && canRate ? (
+          /* [CHANGE] NEW: empty state for a customer who HAS ordered: stars are a shortcut into the rating form */
+          <section className="rv-empty rv-oe" aria-live="polite">
+            <span className="rv-empty__icon" aria-hidden="true">
+              <span><Icon name="starOutline" size={26} /></span>
+            </span>
+            {orderedLabel && (
+              <div className="rv-oe__chip">
+                <Icon name="check" size={13} /> {orderedPrefix} {orderedLabel}
+              </div>
+            )}
+            <h3>{emptyOrderedTitle}</h3>
+            <p>{emptyOrderedText}</p>
+            <div
+              className="rv-oe__stars"
+              role="group"
+              aria-label="Tap a star to start your rating"
+              onMouseLeave={() => setHoverStar(0)}
+            >
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`rv-oe__star ${n <= hoverStar ? 'rv-oe__star--on' : ''}`}
+                  aria-label={`${n} star${n === 1 ? '' : 's'}`}
+                  onMouseEnter={() => setHoverStar(n)}
+                  onFocus={() => setHoverStar(n)}
+                  onBlur={() => setHoverStar(0)}
+                  onClick={() => onRate?.(n)}   /* opens the rating form with n stars picked */
+                >
+                  <Icon name="starFilled" size={30} />
+                </button>
+              ))}
+            </div>
+            <div className="rv-oe__hint" aria-live="polite">
+              {hoverStar
+                ? `${RATE_WORDS[hoverStar - 1]} · opens the form with ${hoverStar} star${hoverStar === 1 ? '' : 's'}`
+                : 'Tap a star to start'}
+            </div>
+          </section>
+         ) : isEmpty ? (
+          /* ---------- Empty state: no reviews yet (customer has NOT ordered) ---------- */
           <section className="rv-empty" aria-live="polite">
             <span className="rv-empty__icon" aria-hidden="true">
               <span><Icon name="starOutline" size={26} /></span>
             </span>
             <Stars value={0} size={14} />
             <h3>No reviews yet</h3>
-            <p>
-              Be the first to share how your order was. You can leave a review once you
-              have picked up an order from this stall.
-            </p>
+            <p>{emptyText}</p> 
             <button
               type="button"
               className="rv-empty__btn"
               onClick={() => { onClose(); onOrder?.() }}
             >
-              Order from this stall
+              {orderLabel}  
             </button>
           </section>
          ) : (
@@ -157,9 +214,9 @@ export default function ReviewsModal({
           {/* ---------- Rating summary ---------- */}
           <section className="rv-summary" aria-label="Rating summary">
             <div className="rv-summary__score">
-              <strong>{Number(vendor.rating || 0).toFixed(1)}</strong>
-              <Stars value={vendor.rating || 0} size={16} />
-              <span>{Number(vendor.reviews || breakdownTotal).toLocaleString('en-PH')} ratings</span>
+              <strong>{Number(rating ?? vendor.rating ?? 0).toFixed(1)}</strong>
+              <Stars value={rating ?? vendor.rating ?? 0} size={16} />
+              <span>{Number((ratingCount ?? vendor.reviews) || breakdownTotal).toLocaleString('en-PH')} ratings</span>
             </div>
 
             <ul className="rv-bars">
@@ -223,6 +280,16 @@ export default function ReviewsModal({
          </>
          )}
         </div>
+
+        {/* [CHANGE] NEW footer: "Rate this store / item" button, shown only when canRate is true
+            (the parent sets canRate only for customers who have ordered) */}
+        {canRate && (
+          <footer className="rv-foot">
+            <button type="button" className="rv-rate-btn" onClick={() => onRate?.()}>
+              <Icon name="starFilled" size={14} /> {rateLabel}
+            </button>
+          </footer>
+        )}
       </div>
     </div>,
     document.body,

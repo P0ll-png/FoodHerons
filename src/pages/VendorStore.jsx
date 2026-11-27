@@ -6,6 +6,8 @@ import { useVendors } from '../context/VendorContext'
 import { useCart } from '../context/CartContext'
 import NotFound from './NotFound'
 import ReviewsModal from '../components/ReviewsModal'
+import RateItemModal from '../components/RateItemModal'   
+import { useAuth } from '../context/AuthContext'         
 import './VendorStore.css'
 
 const Peso = ({ value }) => (
@@ -16,16 +18,31 @@ const Peso = ({ value }) => (
 )
 
 
+// [CHANGE] NEW: an item counts as "Popular" when its average rating and number of ratings reach these values
+const POPULAR_MIN_RATING = 4   // average stars (out of 5)
+const POPULAR_MIN_COUNT = 1    // minimum number of ratings; raise this once you have more reviews
+
 export default function VendorStore() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { getVendor, categoryName } = useVendors()
   const vendor = getVendor(id)
   const { items, addItem, setQty, count, total, vendorId } = useCart()
+  const { user: authUser } = useAuth() // [CHANGE] NEW: reviewer name (full_name)
 
  const [filter, setFilter] = useState('all')
   const [reviewsOpen, setReviewsOpen] = useState(false) // reviews pop-up
   const [reviews, setReviews] = useState([])            // real reviews from Supabase (read-only)
+
+  // [CHANGE] NEW state for store rating + item ratings
+  const [storeOrder, setStoreOrder] = useState(null)   
+  const [rateStore, setRateStore] = useState(false)  
+  const [rateStart, setRateStart] = useState(0)    
+  const canRate = !!storeOrder                          
+  const [rateItem, setRateItem] = useState(null)                         
+  const [itemModal, setItemModal] = useState(null)                     
+  const [itemReviews, setItemReviews] = useState({})                   
+  const [orderedItemIds, setOrderedItemIds] = useState(() => new Map()) 
 
   // Load this vendor's reviews (newest first). The 'Ordered:' line uses the
   // ordered_summary snapshot column directly — no order_items join.
@@ -60,6 +77,96 @@ export default function VendorStore() {
     }
   }, [id])
 
+  // [CHANGE] CHANGED: can this customer rate the STORE? They need a picked-up order here that they haven't reviewed yet.
+  useEffect(() => {
+    let active = true
+    setStoreOrder(null)
+    ;(async () => {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return // logged out -> no button
+      const [ordersRes, reviewedRes] = await Promise.all([
+        supabase
+          .from('orders')
+          .select('id, placed_at')
+          .eq('vendor_id', id)
+          .eq('student_id', user.id)
+          .not('completed_at', 'is', null)
+          .order('completed_at', { ascending: false }),
+        supabase
+          .from('reviews')
+          .select('order_id')
+          .eq('vendor_id', id)
+          .eq('student_id', user.id),
+      ])
+      if (ordersRes.error || reviewedRes.error) {
+        console.error('canRate check failed:', ordersRes.error || reviewedRes.error)
+        return
+      }
+      const reviewed = new Set((reviewedRes.data || []).map((r) => r.order_id))
+      const next = (ordersRes.data || []).find((o) => !reviewed.has(o.id))
+      if (active) setStoreOrder(next ? { id: next.id, placedAt: next.placed_at } : null)
+    })()
+    return () => { active = false }
+  }, [id])
+
+  // [CHANGE] NEW: load all item reviews for this vendor, grouped by menu item
+  // NOTE: `item_reviews` table and its columns are guesses; match your schema.
+  useEffect(() => {
+    let active = true
+    supabase
+      .from('item_reviews')
+      .select('id, menu_item_id, author_name, ordered_summary, rating, text, helpful_count, created_at')
+      .eq('vendor_id', id)
+      .order('created_at', { ascending: false })
+      .then(({ data, error }) => {
+        if (!active) return
+        if (error) { console.error('Failed to load item reviews:', error); setItemReviews({}); return }
+        const by = {}
+        ;(data || []).forEach((r) => {
+          ;(by[r.menu_item_id] ||= []).push({
+            id: r.id,
+            name: r.author_name,
+            rating: r.rating,
+            text: r.text,
+            ordered: r.ordered_summary,
+            helpful: r.helpful_count,
+            createdAt: r.created_at,
+          })
+        })
+        setItemReviews(by)
+      })
+    return () => { active = false }
+  }, [id])
+
+  // [CHANGE] CHANGED: which items has the signed-in customer already had picked up at this store?
+  // Keeps the most recent order per item (its id, qty and date) for the rating form.
+  useEffect(() => {
+    let active = true
+    setOrderedItemIds(new Map())
+    ;(async () => {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return
+      const { data, error } = await supabase
+        .from('order_items')
+        .select('menu_item_id, order_id, qty, orders!inner(student_id, completed_at, placed_at)')
+        .eq('vendor_id', id)
+        .eq('orders.student_id', user.id)
+        .not('orders.completed_at', 'is', null)
+      if (error) { console.error('ordered-items check failed:', error); return }
+      if (!active) return
+      const map = new Map()
+      ;(data || []).forEach((r) => {
+        const o = Array.isArray(r.orders) ? r.orders[0] : r.orders
+        const prev = map.get(r.menu_item_id)
+        if (!prev || new Date(o.placed_at) > new Date(prev.placedAt)) {
+          map.set(r.menu_item_id, { orderId: r.order_id, qty: r.qty, placedAt: o.placed_at })
+        }
+      })
+      setOrderedItemIds(map)
+    })()
+    return () => { active = false }
+  }, [id])
+
   const grouped = useMemo(() => {
     if (!vendor) return {}
     return (vendor.menu || []).reduce((acc, item) => {
@@ -70,8 +177,104 @@ export default function VendorStore() {
   
 
   if (!vendor) return <NotFound />
-  const activeFilter = filter === 'all' || grouped[filter] ? filter : 'all'
-  const shown = Object.entries(grouped).filter(([cat]) => activeFilter === 'all' || cat === activeFilter)
+
+  // [CHANGE] NEW helper: average + count for one menu item, computed from its loaded reviews
+  const ratingOf = (itemId) => {
+    const list = itemReviews[itemId] || []
+    if (!list.length) return { avg: 0, n: 0 }
+    const sum = list.reduce((a, r) => a + r.rating, 0)
+    return { avg: Math.round((sum / list.length) * 10) / 10, n: list.length }
+  }
+
+  // [CHANGE] NEW: save a store rating for the customer's latest unrated picked-up order.
+  // Your set_review_snapshot trigger fills the snapshot columns; sync_vendor_rating updates the vendor's average.
+  const submitStoreRating = async ({ rating: stars, text }) => {
+    if (!storeOrder) throw new Error('Only students who ordered here can rate this store.')
+    const { data, error } = await supabase
+      .from('reviews')
+      .insert({
+        vendor_id: vendor.id,
+        order_id: storeOrder.id,
+        author_name: authUser?.full_name || 'Student', // student_id is filled by its default (auth.uid())
+        rating: stars,
+        text: text || null,
+      })
+      .select('id, author_name, ordered_summary, created_at, helpful_count')
+      .single()
+    if (error) {
+      console.error('Failed to save store rating:', error)
+      if (error.code === '23505') throw new Error('You’ve already rated this order.')
+      throw new Error('We couldn’t save your rating. Please try again.')
+    }
+    setReviews((prev) => [{
+      id: data.id,
+      name: data.author_name,
+      rating: stars,
+      text: text || '',
+      ordered: data.ordered_summary,
+      helpful: data.helpful_count || 0,
+      createdAt: data.created_at,
+    }, ...prev])
+    setStoreOrder(null)     // this order is rated; the button hides until another order is picked up
+    setRateStore(false)
+    setReviewsOpen(true)    // back to the store reviews, new review on top
+  }
+
+  // [CHANGE] NEW: save an item rating from the separate pop-up, then reopen the item's reviews so the new one shows.
+  // Throws a friendly Error if saving fails; the pop-up shows the message.
+  const submitItemRating = async ({ rating: stars, text }) => {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || !rateItem) throw new Error('Sign in to rate this item.')
+    const info = orderedItemIds.get(rateItem.id)
+    if (!info) throw new Error('Only students who ordered this item can rate it.')
+    const { data, error } = await supabase
+      .from('item_reviews')
+      .insert({
+        menu_item_id: rateItem.id,
+        vendor_id: vendor.id,
+        order_id: info.orderId,
+        student_id: user.id,
+        author_name: authUser?.full_name || 'Student',
+        ordered_summary: `${info.qty}x ${rateItem.name}`,
+        rating: stars,
+        text: text || null,
+      })
+      .select('id, created_at, helpful_count')
+      .single()
+    if (error) {
+      console.error('Failed to save item rating:', error)
+      if (error.code === '23505') throw new Error('You’ve already rated this item.')
+      throw new Error('We couldn’t save your rating. Please try again.')
+    }
+    const added = {
+      id: data.id,
+      name: authUser?.full_name || 'Student',
+      rating: stars,
+      text: text || '',
+      ordered: `${info.qty}x ${rateItem.name}`,
+      helpful: data.helpful_count || 0,
+      createdAt: data.created_at,
+    }
+    const done = rateItem
+    setItemReviews((prev) => ({ ...prev, [done.id]: [added, ...(prev[done.id] || [])] }))
+    setRateItem(null)
+    setItemModal(done)
+  }
+
+  // [CHANGE] NEW: popular items = highest-rated first (average, then number of ratings)
+  const popularItems = (vendor.menu || [])
+    .map((item) => ({ item, ...ratingOf(item.id) }))
+    .filter((r) => r.n >= POPULAR_MIN_COUNT && r.avg >= POPULAR_MIN_RATING)
+    .sort((a, b) => b.avg - a.avg || b.n - a.n)
+    .map((r) => r.item)
+
+  // [CHANGE] CHANGED: 'popular' is a valid filter while there is at least one popular item
+  const activeFilter =
+    filter === 'all' || (filter === 'popular' && popularItems.length > 0) || grouped[filter] ? filter : 'all'
+  // [CHANGE] CHANGED: the Popular filter shows one flat list instead of the category groups
+  const shown = activeFilter === 'popular'
+    ? [['popular', popularItems]]
+    : Object.entries(grouped).filter(([cat]) => activeFilter === 'all' || cat === activeFilter)
   const {
     name,
     description,
@@ -180,6 +383,16 @@ export default function VendorStore() {
        >
         All
       </button>
+      {/* [CHANGE] NEW: Popular filter chip (hidden until an item reaches the rating threshold) */}
+      {popularItems.length > 0 && (
+        <button
+          type="button"
+          className={`store-filter__chip store-filter__chip--popular ${activeFilter === 'popular' ? 'store-filter__chip--active' : ''}`}
+          onClick={() => setFilter('popular')}
+        >
+          <Icon name="starFilled" size={12} /> Popular
+        </button>
+      )}
         {Object.keys(grouped).map((cat) => (
       <button
        key={cat}
@@ -193,11 +406,12 @@ export default function VendorStore() {
      </div>
           {shown.map(([cat, menuItems]) =>  (
           <div key={cat} className="menu-group">
-            <h3 className="menu-group__title">{categoryName(cat)}</h3>
+            <h3 className="menu-group__title">{cat === 'popular' ? 'Popular' : categoryName(cat)}</h3>  {/* [CHANGE] title for the Popular list */}
             <ul className="menu-list">
             {menuItems.map((item) => {
               const qty = lineQty(item.id)
               const disabled = !item.available
+              const { avg, n } = ratingOf(item.id) // [CHANGE] NEW: this item's average rating + number of ratings
               return (
               <li key={item.id} className={`menu-item ${disabled ? 'menu-item--out' : ''}`}>
               <div className="menu-item__thumb" aria-hidden="true">
@@ -214,6 +428,17 @@ export default function VendorStore() {
               <p className="menu-item__name">
                 {item.name}
                 {disabled && <span className="menu-item__flag">Sold out</span>}
+                {/* [CHANGE] NEW: clickable rating badge, opens this item's reviews pop-up */}
+                <button
+                  type="button"
+                  className="menu-item__rating"
+                  onClick={() => setItemModal(item)}
+                  aria-haspopup="dialog"
+                  aria-label={n ? `${avg} stars from ${n} ratings. See reviews of ${item.name}` : `No ratings yet for ${item.name}. See reviews`}
+                >
+                  <Icon name="starFilled" size={12} className="menu-item__rating-star" />
+                  {n ? <>{avg.toFixed(1)} <span>({n})</span></> : <span>No ratings</span>}
+                </button>
                </p>
                <p className="menu-item__desc">{item.desc ?? 'Campus food, found fast.'}</p>
                <p className="menu-item__price"><Peso value={item.price} /></p>
@@ -290,15 +515,66 @@ export default function VendorStore() {
         )}
       </div>
 
-      {/* ---------- Reviews pop-up ---------- */}
+      {/* ---------- Reviews pop-up (store) ---------- */}
       <ReviewsModal
         open={reviewsOpen}
         onClose={() => setReviewsOpen(false)}
         vendor={vendor}
         reviews={reviews}
+        canRate={canRate}                                 
+        orderedAt={storeOrder?.placedAt}                  
+        orderedPrefix="You ordered here on"              
+        emptyOrderedText="No one has reviewed this store yet. Tell other students how your order was." 
+        onRate={(n) => { setRateStart(n || 0); setReviewsOpen(false); setRateStore(true) }} 
         onOrder={() =>
           document.querySelector('.store-menu')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
         }
+      />
+
+      {/* [CHANGE] NEW: Reviews pop-up for a single menu item (same design as the store pop-up) */}
+      <ReviewsModal
+        open={!!itemModal}
+        onClose={() => setItemModal(null)}
+        vendor={vendor}
+        title={itemModal?.name}
+        subtitle={`Reviews · ${vendor.name}`}
+        reviews={itemModal ? itemReviews[itemModal.id] || [] : []}
+        rating={itemModal ? ratingOf(itemModal.id).avg : 0}
+        ratingCount={itemModal ? ratingOf(itemModal.id).n : 0}
+        canRate={!!itemModal && orderedItemIds.has(itemModal.id)}  // only customers who ordered THIS item
+        orderedAt={itemModal ? orderedItemIds.get(itemModal.id)?.placedAt : null}  // [CHANGE] NEW: date for the empty-state chip
+        rateLabel="Rate this item"
+        orderLabel="Order this item"
+        emptyText="Be the first to rate this item. You can leave a rating once you have ordered it from this stall."
+        onRate={(n) => { setRateStart(n || 0); setRateItem(itemModal); setItemModal(null) }}  // [CHANGE] CHANGED: close the reviews pop-up and open the rating pop-up
+        onOrder={() =>
+          document.querySelector('.store-menu')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+      />
+
+      {/* [CHANGE] NEW: "Rate this store" pop-up (same design as the item one) */}
+      <RateItemModal
+        open={rateStore}
+        onClose={() => { setRateStore(false); setReviewsOpen(true) }}
+        item={{ name: vendor.name }}
+        vendorName={vendor.locationArea}
+        orderedAt={storeOrder?.placedAt}
+        onSubmit={submitStoreRating}
+        initialRating={rateStart}   // [CHANGE] NEW
+        question="How was your order?"
+        placeholder="How was the food and pickup?"
+        footnote="Only students who picked up an order here can rate this store."
+      />
+
+      {/* [CHANGE] NEW: separate "Rate this item" pop-up (opens from the item reviews pop-up's button) */}
+      <RateItemModal
+        open={!!rateItem}
+        onClose={() => { setItemModal(rateItem); setRateItem(null) }}
+        item={rateItem}
+        vendorName={vendor.name}
+        orderedAt={rateItem ? orderedItemIds.get(rateItem.id)?.placedAt : null}
+        onSubmit={submitItemRating}
+        initialRating={rateStart}   // [CHANGE] NEW
       />
 
       {canOrder && cartIsThisVendor && count > 0 && (
